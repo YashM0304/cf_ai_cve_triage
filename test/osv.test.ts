@@ -182,6 +182,14 @@ describe("fetchOsvRecord", () => {
 		expect(seen?.headers).toEqual({ accept: "application/json" });
 	});
 
+	// Decision 14: with redirect "manual" a redirect comes back as a 3xx response.
+	// Every 3xx must be an error, so the client never follows it to another host.
+	it.each([301, 302, 303, 307, 308])("treats HTTP %i (redirect) as an error", async (status) => {
+		const fn = (async () =>
+			new Response("", { status, headers: { location: "https://evil.example/" } })) as typeof fetch;
+		await expect(fetchOsvRecord("CVE-2022-24999", fn)).rejects.toMatchObject({ kind: "http", status });
+	});
+
 	it("returns null on 404", async () => {
 		const { fn } = fakeFetch({});
 		expect(await fetchOsvRecord("CVE-2099-99999", fn)).toBeNull();
@@ -375,6 +383,24 @@ describe("resolveAdvisory", () => {
 		const result = await resolveAdvisory("CVE-2022-24999", fn);
 		expect(result.primary?.id).toBe("CVE-2022-24999");
 		expect(result.lookupError).toMatch(/^lookup failed: could not fetch alias records \(GHSA-hrpp-h998-j3pp\)/);
+	});
+
+	it("reports failed aliases even when another alias had package data (decision 17)", async () => {
+		const cve = { ...CVE_2022_24999, aliases: ["GHSA-hrpp-h998-j3pp", "PYSEC-2022-1"] };
+		const { fn } = fakeFetch({
+			"CVE-2022-24999": cve,
+			"GHSA-hrpp-h998-j3pp": GHSA_HRPP,
+			"PYSEC-2022-1": { status: 503 },
+		});
+		const result = await resolveAdvisory("CVE-2022-24999", fn);
+		expect(result.lookupError).toBeNull();
+		expect(result.records.map((r) => r.id)).toEqual(["GHSA-hrpp-h998-j3pp"]);
+		expect(result.aliasErrors).toEqual(["PYSEC-2022-1"]);
+	});
+
+	it("leaves aliasErrors unset when every alias fetch worked", async () => {
+		const { fn } = fakeFetch({ "CVE-2022-24999": CVE_2022_24999, "GHSA-hrpp-h998-j3pp": GHSA_HRPP });
+		expect((await resolveAdvisory("CVE-2022-24999", fn)).aliasErrors).toBeUndefined();
 	});
 
 	it("follows at most 5 aliases, deduplicated, skipping itself and non-allowlisted IDs", async () => {

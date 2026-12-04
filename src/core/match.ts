@@ -13,6 +13,7 @@ import {
 	type OsvEvent,
 	type OsvRange,
 	type OsvRecord,
+	type PackageKey,
 	type ResolvedAdvisory,
 	type TriageResult,
 	type Verdict,
@@ -132,6 +133,18 @@ function groupPackages(records: OsvRecord[]): AdvisoryPackage[] {
 	return [...groups.values()];
 }
 
+// The supported (ecosystem, normalized name) pairs an advisory mentions.
+// Triage only needs these components, so the Durable Object loads just these
+// rows instead of the whole inventory (decision 16).
+export function advisoryPackageKeys(records: OsvRecord[]): PackageKey[] {
+	const keys: PackageKey[] = [];
+	for (const pkg of groupPackages(records)) {
+		const ecosystem = toSupportedEcosystem(pkg.ecosystem);
+		if (ecosystem !== null) keys.push({ ecosystem, name: normalizeName(ecosystem, pkg.name) });
+	}
+	return keys;
+}
+
 // All "fixed" versions for a package, deduplicated and sorted oldest first.
 function fixedVersions(pkg: AdvisoryPackage): string[] {
 	const fixes = new Set<string>();
@@ -182,8 +195,16 @@ function evaluateInstalled(pkg: AdvisoryPackage, comp: Component): { verdict: Ve
 			checked.push(`listed versions (${recordId})`);
 			// Decision 9: an exact match in the "versions" list means affected.
 			const listed = versions.some((v) => v === version || compareVersions(pkg.ecosystem, v, version) === 0);
+			const hasEvaluableRange = (affected.ranges ?? []).some((r) => r.type === "SEMVER" || r.type === "ECOSYSTEM");
 			if (listed) hits.push(`${version} is listed as an affected version in ${recordId}`);
 			else if (!isValidVersion(pkg.ecosystem, version)) unknowns.add(`could not parse installed version ${version}`);
+			// Decision 13: a list with no range behind it may be out of date, so not
+			// being on the list is not proof of safety.
+			else if (!hasEvaluableRange) {
+				unknowns.add(
+					`${version} is not in the affected versions listed by ${recordId}, but the advisory enumerates affected versions without ranges; later releases may also be affected`,
+				);
+			}
 		}
 		for (const range of affected.ranges ?? []) {
 			if (range.type === "GIT" && !gitOnly) continue;
@@ -330,6 +351,10 @@ export function triage(
 		}
 
 		if (packages.length === 0) gaps.push("Advisory lists no affected packages.");
+		// Decision 17: alias records that failed to load may have held more package data.
+		if (resolved.aliasErrors?.length) {
+			gaps.push(`Could not fetch alias records ${resolved.aliasErrors.join(", ")}; their package data was not checked.`);
+		}
 		if (unsupported.size > 0) {
 			gaps.push(`Ecosystems not checked (not supported by this app): ${[...unsupported].sort().join(", ")}.`);
 		}

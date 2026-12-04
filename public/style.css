@@ -238,3 +238,207 @@ body {
 		max-width: 100%;
 	}
 }
+
+/* ---- Inventory hint ---- */
+
+.inventory-hint {
+	margin: 0.25rem 0 0;
+	font-size: 0.85rem;
+	color: var(--muted);
+}
+
+/* ---- Result cards (built by cards.js) ---- */
+
+:root {
+	--card-bg: #ffffff;
+	--affected-bg: #fde2e1;
+	--affected-text: #8f1d1d;
+	--unknown-bg: #fff1c2;
+	--unknown-text: #7a4b00;
+	--not-affected-bg: #dcf5e3;
+	--not-affected-text: #1b5e33;
+	--not-present-bg: #e3e9f2;
+	--not-present-text: #34445c;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--card-bg: #1f242d;
+		--affected-bg: #5a1f1f;
+		--affected-text: #ffc9c9;
+		--unknown-bg: #4d3a0a;
+		--unknown-text: #ffe08a;
+		--not-affected-bg: #193d27;
+		--not-affected-text: #b4f0c7;
+		--not-present-bg: #2b3546;
+		--not-present-text: #cdd8ea;
+	}
+}
+
+.card {
+	align-self: stretch;
+	min-width: 0; /* lets the table scroll inside the card instead of widening the page */
+	padding: 0.8rem 1rem;
+	background: var(--card-bg);
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	overflow-wrap: anywhere;
+}
+
+.card h2 {
+	margin: 0 0 0.4rem;
+	font-size: 1.1rem;
+}
+
+.card h3 {
+	margin: 0.9rem 0 0.3rem;
+	font-size: 0.95rem;
+}
+
+.card p {
+	margin: 0.4rem 0;
+}
+
+.card-status,
+.muted {
+	color: var(--muted);
+	font-style: italic;
+}
+
+.small {
+	font-size: 0.85rem;
+	color: var(--muted);
+}
+
+.verdict-line {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	align-items: center;
+}
+
+/* Verdict badges: the word is always inside, color is only a second cue. */
+.badge {
+	display: inline-block;
+	padding: 0.1rem 0.5rem;
+	border-radius: 6px;
+	border: 1px solid currentColor;
+	font-size: 0.8rem;
+	font-weight: 700;
+	letter-spacing: 0.02em;
+	white-space: nowrap;
+}
+
+.badge-affected {
+	background: var(--affected-bg);
+	color: var(--affected-text);
+}
+
+.badge-unknown {
+	background: var(--unknown-bg);
+	color: var(--unknown-text);
+}
+
+.badge-not-affected {
+	background: var(--not-affected-bg);
+	color: var(--not-affected-text);
+}
+
+.badge-not-present {
+	background: var(--not-present-bg);
+	color: var(--not-present-text);
+}
+
+/* Banners for withdrawn advisories, lookup errors, failures and timeouts. */
+.banner {
+	padding: 0.4rem 0.6rem;
+	border-radius: 6px;
+	border: 1px solid currentColor;
+}
+
+.banner-warning {
+	background: var(--unknown-bg);
+	color: var(--unknown-text);
+}
+
+.banner-error {
+	background: var(--error-bg);
+	color: var(--error-text);
+}
+
+.summary {
+	font-weight: 600;
+}
+
+/* The AI explanation is visibly separate from the deterministic verdict. */
+.explanation {
+	margin: 0.6rem 0;
+	padding: 0.5rem 0.7rem;
+	border-left: 4px solid var(--border);
+	background: var(--assistant-bg);
+	border-radius: 0 6px 6px 0;
+}
+
+.card .explanation-label {
+	margin: 0 0 0.2rem;
+	font-size: 0.8rem;
+	color: var(--muted);
+}
+
+.explanation-text {
+	white-space: pre-wrap; /* keep the model's line breaks, as plain text */
+}
+
+.note {
+	font-size: 0.85rem;
+	font-weight: 600;
+}
+
+/* Wide tables scroll sideways inside the card on small screens. */
+.table-wrap {
+	overflow-x: auto;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+}
+
+.table-wrap:focus-visible {
+	outline: 3px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.findings {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.85rem;
+}
+
+.findings th,
+.findings td {
+	padding: 0.35rem 0.5rem;
+	text-align: left;
+	vertical-align: top;
+	border-bottom: 1px solid var(--border);
+	overflow-wrap: normal;
+}
+
+.findings th {
+	background: var(--assistant-bg);
+	white-space: nowrap;
+}
+
+/* Evidence and source text can be long: give them room, wrap inside the cell. */
+.findings td:nth-child(4),
+.findings td:nth-child(6) {
+	min-width: 14rem;
+	overflow-wrap: anywhere;
+}
+
+.card-list {
+	margin: 0.2rem 0;
+	padding-left: 1.2rem;
+}
+
+.references a {
+	color: var(--focus);
+	overflow-wrap: anywhere;
+}

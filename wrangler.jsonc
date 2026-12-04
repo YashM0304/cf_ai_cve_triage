@@ -33,6 +33,13 @@
 	"exports": {
 		"TriageSession": { "type": "durable-object", "storage": "sqlite" }
 	},
+	// Makes the TriageWorkflow class (src/workflow.ts) available in code as
+	// env.TRIAGE_WORKFLOW, used to start one instance per vulnerability lookup.
+	// "name" is the Workflow's identity in your account.
+	// https://developers.cloudflare.com/workflows/build/workers-api/
+	"workflows": [
+		{ "name": "cf-ai-cve-triage-workflow", "binding": "TRIAGE_WORKFLOW", "class_name": "TriageWorkflow" }
+	],
 	// Plain, non-secret settings. Available in code as env.LLM_MODEL.
 	"vars": {
 		"LLM_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"

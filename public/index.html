@@ -14,7 +14,9 @@
 		/>
 		<title>CVE Triage Assistant</title>
 		<link rel="stylesheet" href="/style.css" />
-		<!-- defer: run after the HTML is parsed, in order, without blocking rendering. -->
+		<!-- defer: run after the HTML is parsed, in order, without blocking rendering.
+		     cards.js (result card rendering) must load before app.js, which uses it. -->
+		<script src="/cards.js" defer></script>
 		<script src="/app.js" defer></script>
 	</head>
 	<body>
@@ -24,6 +26,9 @@
 					<h1>CVE Triage Assistant</h1>
 					<p class="tagline">Check whether a vulnerability affects your dependencies, with evidence.</p>
 					<p id="inventory-summary" class="inventory-summary">Inventory: loading...</p>
+					<p id="inventory-hint" class="inventory-hint" hidden>
+						Upload package-lock.json or requirements.txt first for meaningful results.
+					</p>
 				</div>
 				<div class="header-actions">
 					<!-- The real file picker is hidden; the button opens it. -->
@@ -47,7 +52,7 @@
 						name="message"
 						rows="2"
 						maxlength="2000"
-						placeholder="Ask about a CVE or GHSA ID. Enter sends, Shift+Enter adds a new line."
+						placeholder="Ask a question, or type a CVE, GHSA or PYSEC ID to check it against your inventory. Enter sends, Shift+Enter adds a new line."
 					></textarea>
 					<button type="submit" id="send-btn" class="btn btn-primary">Send</button>
 				</form>

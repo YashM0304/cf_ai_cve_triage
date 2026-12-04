@@ -1,30 +1,38 @@
-// The Durable Object class must be exported from the main module so Cloudflare can find it.
+// The Durable Object and Workflow classes must be exported from the main
+// module so Cloudflare can find them by class_name.
 export { TriageSession } from "./session";
+export { TriageWorkflow } from "./workflow";
 
-import { InventoryParseError, parseInventory } from "./core/parsers";
+import { buildChatContext, extractVulnIds, lookupReply } from "./core/chat";
 import { startWithUserMessage } from "./core/history";
-import { isValidVulnId, resolveAdvisory } from "./core/osv";
-import { triage } from "./core/match";
+import type { RunParams } from "./core/pipeline";
 
 const MAX_MESSAGE_LENGTH = 2000;
 // How many recent messages (including the new one) the LLM sees.
 const CONTEXT_MESSAGES = 10;
 
-// Upload limits. The file content may be at most 2 MB. The whole JSON request
-// may be larger, because JSON escaping adds bytes: every " inside a lockfile
-// becomes \" and every newline becomes \n. A 2 MB lockfile can grow past 3 MB.
-const MAX_INVENTORY_BYTES = 2 * 1024 * 1024;
-const MAX_INVENTORY_REQUEST_BYTES = 5 * 1024 * 1024;
+// Upload limit for one inventory file. The body is the raw file, so this is
+// also the request size limit.
+// 150 KB keeps parsing inside the free plan's CPU budget (decision 18): in
+// production, a 150 KB lockfile used about 6 ms of Durable Object CPU, 200 KB
+// about 12 ms, and 1 MB 30 to 84 ms, against a 10 ms limit per request.
+const MAX_INVENTORY_BYTES = 150 * 1024;
 const MAX_FILENAME_LENGTH = 200;
 
 // Strict UUID v4 check. The session ID picks a Durable Object, so only accept this exact shape.
-const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Run IDs are UUID v4 too.
+const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// Runs listed by GET /api/runs, and runs whose verdicts go into chat context.
+const LISTED_RUNS = 20;
+const CONTEXT_RUNS = 3;
 
 const SYSTEM_PROMPT =
 	"You are the security triage assistant in the CVE Triage Assistant app. " +
 	"Answer briefly. Say when you are unsure. " +
-	"Vulnerability lookups against uploaded dependency inventories are coming soon, " +
-	"so you cannot check the user's dependencies yet.";
+	"To check a vulnerability, the user types a CVE, GHSA or PYSEC ID in the chat; " +
+	"uploading package-lock.json or requirements.txt first gives meaningful results. " +
+	"Verdicts come from deterministic code, not from you: never contradict them and never invent versions.";
 
 function jsonError(message: string, status: number): Response {
 	return Response.json({ error: message }, { status });
@@ -35,7 +43,7 @@ function methodNotAllowed(allowed: string): Response {
 }
 
 function isValidSessionId(value: unknown): value is string {
-	return typeof value === "string" && SESSION_ID_PATTERN.test(value);
+	return typeof value === "string" && UUID_V4_PATTERN.test(value);
 }
 
 // Gets the stub for this session's Durable Object. The same name always
@@ -107,62 +115,42 @@ async function handleInventory(request: Request, env: Env): Promise<Response> {
 		return methodNotAllowed("GET, POST");
 	}
 
-	const tooLarge = `File is too large (max ${MAX_INVENTORY_BYTES / 1024 / 1024} MB)`;
+	// The file is sent as the raw request body (decision 16): no JSON wrapping, so
+	// nobody has to JSON-decode a large string just to reach the file inside it.
+	// Session ID and filename travel in the query string.
+	const params = new URL(request.url).searchParams;
+	const sessionId = params.get("sessionId");
+	if (!isValidSessionId(sessionId)) {
+		return jsonError("sessionId must be a UUID v4", 400);
+	}
+	const filename = checkFilename(params.get("filename"));
+	if (filename === null) {
+		return jsonError(`filename must be a plain file name of 1 to ${MAX_FILENAME_LENGTH} characters`, 400);
+	}
 
+	const tooLarge = `File is too large (max ${formatBytes(MAX_INVENTORY_BYTES)})`;
 	// Cheap early check: if the client says the body is too big, stop before reading it.
 	const declaredLength = Number(request.headers.get("Content-Length"));
-	if (Number.isFinite(declaredLength) && declaredLength > MAX_INVENTORY_REQUEST_BYTES) {
+	if (Number.isFinite(declaredLength) && declaredLength > MAX_INVENTORY_BYTES) {
 		return jsonError(tooLarge, 413);
 	}
 	// The header can be missing or wrong, so also count bytes while reading.
-	const text = await readTextWithLimit(request, MAX_INVENTORY_REQUEST_BYTES);
+	const text = await readTextWithLimit(request, MAX_INVENTORY_BYTES);
 	if (text === null) {
 		return jsonError(tooLarge, 413);
 	}
 
-	let body: unknown;
-	try {
-		body = JSON.parse(text);
-	} catch {
-		return jsonError("Body must be a JSON object", 400);
+	// The Durable Object parses and stores the file. The Worker never parses it.
+	const imported = await getSession(env, sessionId).importInventory(filename, text);
+	if (!imported.ok) {
+		return jsonError(imported.error, imported.status);
 	}
-	if (typeof body !== "object" || body === null || Array.isArray(body)) {
-		return jsonError("Body must be a JSON object", 400);
-	}
-	const fields = body as Record<string, unknown>;
+	return Response.json({ file: imported.file });
+}
 
-	if (!isValidSessionId(fields.sessionId)) {
-		return jsonError("sessionId must be a UUID v4", 400);
-	}
-	const filename = checkFilename(fields.filename);
-	if (filename === null) {
-		return jsonError(`filename must be a plain file name of 1 to ${MAX_FILENAME_LENGTH} characters`, 400);
-	}
-	if (typeof fields.content !== "string") {
-		return jsonError("content must be a string", 400);
-	}
-	const content = fields.content;
-	// A UTF-8 string is never shorter in bytes than in characters, so the cheap
-	// length check catches most oversized files before the exact byte count.
-	if (content.length > MAX_INVENTORY_BYTES || new TextEncoder().encode(content).length > MAX_INVENTORY_BYTES) {
-		return jsonError(tooLarge, 413);
-	}
-
-	let parsed;
-	try {
-		parsed = parseInventory(filename, content);
-	} catch (error) {
-		if (error instanceof InventoryParseError) {
-			return jsonError(error.message, 400);
-		}
-		throw error; // a bug, not bad input: let it surface as a 500
-	}
-
-	const saved = await getSession(env, fields.sessionId).saveInventory(parsed.file, parsed.components);
-	if (!saved.ok) {
-		return jsonError(saved.error, 409);
-	}
-	return Response.json({ file: parsed.file });
+// 2097152 -> "2 MB", 153600 -> "150 KB". Used in the "too large" message.
+function formatBytes(bytes: number): string {
+	return bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${bytes / 1024} KB`;
 }
 
 async function handleChat(request: Request, env: Env): Promise<Response> {
@@ -188,19 +176,30 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
 		return jsonError(`message must be at most ${MAX_MESSAGE_LENGTH} characters`, 400);
 	}
 
-	const session = getSession(env, body.sessionId);
+	const sessionId = body.sessionId;
+	const session = getSession(env, sessionId);
 
 	// Save the user message first, then read recent history (it includes the new message).
 	await session.addMessage("user", message);
+
+	// A message that names vulnerability IDs starts lookups instead of an LLM reply.
+	const vulnIds = extractVulnIds(message);
+	if (vulnIds.length > 0) {
+		return startLookups(env, sessionId, vulnIds);
+	}
+
 	// The window may start with an assistant reply; the model should see a user message first.
 	const history = startWithUserMessage(await session.getHistory(CONTEXT_MESSAGES));
+	// Facts the app knows: inventory overview and recent computed verdicts.
+	// Advisory text is never included here.
+	const context = buildChatContext(await session.getInventorySummary(), await session.listRuns(CONTEXT_RUNS));
 
 	let reply: string;
 	try {
 		// env.AI is the Workers AI binding from wrangler.jsonc. It needs no API key.
 		const result = await env.AI.run(env.LLM_MODEL, {
 			messages: [
-				{ role: "system", content: SYSTEM_PROMPT },
+				{ role: "system", content: `${SYSTEM_PROMPT}\n\n${context}` },
 				...history.map((m) => ({ role: m.role, content: m.content })),
 			],
 		});
@@ -216,34 +215,63 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
 	}
 
 	await session.addMessage("assistant", reply);
-	return Response.json({ reply });
+	return Response.json({ reply, runs: [] });
 }
 
-// TEMPORARY (Stage 3): runs the deterministic engine directly in the request.
-// Stage 4 moves this into a Workflow and adds the LLM explanation.
-// No LLM is involved here: the verdicts come only from src/core.
-async function handleTriage(request: Request, env: Env): Promise<Response> {
-	if (request.method !== "POST") {
-		return methodNotAllowed("POST");
+// Starts one Workflow instance per vulnerability ID. The LLM is not called:
+// the reply is fixed text, and results arrive later through /api/runs.
+async function startLookups(env: Env, sessionId: string, vulnIds: string[]): Promise<Response> {
+	const session = getSession(env, sessionId);
+	const runs: { runId: string; vulnId: string }[] = [];
+
+	// Store the reply before creating the runs, so its timestamp comes first and
+	// a reloaded page shows "Checking ..." above the result cards.
+	const reply = lookupReply(vulnIds);
+	await session.addMessage("assistant", reply);
+
+	for (const vulnId of vulnIds) {
+		const runId = crypto.randomUUID();
+		// Record the run first, so it exists when the Workflow starts reporting.
+		await session.createRun(runId, vulnId);
+		try {
+			const params: RunParams = { sessionId, runId, vulnId };
+			// The run ID doubles as the Workflow instance ID.
+			await env.TRIAGE_WORKFLOW.create({ id: runId, params });
+		} catch (error) {
+			console.error("Could not start triage workflow:", error);
+			await session.setRunStatus(runId, "failed", "Could not start the lookup. Please try again.");
+		}
+		runs.push({ runId, vulnId });
 	}
 
-	const body = await readJsonObject(request);
-	if (body === null) {
-		return jsonError("Body must be a JSON object", 400);
+	return Response.json({ reply, runs });
+}
+
+// GET /api/runs?sessionId=... lists recent runs.
+// GET /api/runs/<runId>?sessionId=... returns one run of that session.
+async function handleRuns(request: Request, env: Env, runPath: string | null): Promise<Response> {
+	if (request.method !== "GET") {
+		return methodNotAllowed("GET");
 	}
-	if (!isValidSessionId(body.sessionId)) {
+	const sessionId = new URL(request.url).searchParams.get("sessionId");
+	if (!isValidSessionId(sessionId)) {
 		return jsonError("sessionId must be a UUID v4", 400);
 	}
-	// Strict allowlist (CVE, GHSA, PYSEC) before the ID goes anywhere near a URL.
-	const vulnId = typeof body.vulnId === "string" ? isValidVulnId(body.vulnId) : null;
-	if (vulnId === null) {
-		return jsonError("vulnId must be a CVE, GHSA or PYSEC ID", 400);
-	}
+	const session = getSession(env, sessionId);
 
-	// OSV lookup errors come back inside the result (lookupError), not as exceptions.
-	const resolved = await resolveAdvisory(vulnId);
-	const inventory = await getSession(env, body.sessionId).getInventory();
-	return Response.json(triage(vulnId, resolved, inventory));
+	if (runPath === null) {
+		return Response.json({ runs: await session.listRuns(LISTED_RUNS) });
+	}
+	if (!UUID_V4_PATTERN.test(runPath)) {
+		return jsonError("runId must be a UUID v4", 400);
+	}
+	// Looked up only in this session's Durable Object, so a run ID from another
+	// session is simply "not found".
+	const run = await session.getRun(runPath);
+	if (run === null) {
+		return jsonError("not found", 404);
+	}
+	return Response.json(run);
 }
 
 async function handleHistory(request: Request, env: Env): Promise<Response> {
@@ -292,8 +320,11 @@ export default {
 		if (pathname === "/api/inventory") {
 			return handleInventory(request, env);
 		}
-		if (pathname === "/api/triage") {
-			return handleTriage(request, env);
+		if (pathname === "/api/runs") {
+			return handleRuns(request, env, null);
+		}
+		if (pathname.startsWith("/api/runs/")) {
+			return handleRuns(request, env, pathname.slice("/api/runs/".length));
 		}
 		if (pathname === "/api/session/reset") {
 			return handleReset(request, env);

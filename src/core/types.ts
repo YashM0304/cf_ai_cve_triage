@@ -26,6 +26,15 @@ export interface InventoryFile {
 	uploadedAt: string; // ISO timestamp
 }
 
+// Identifies one package: supported ecosystem plus normalized name.
+export interface PackageKey {
+	ecosystem: Ecosystem;
+	name: string;
+}
+
+// What triage receives: every uploaded file (they say which ecosystems are
+// covered, and whether completely), plus the components that matter. Stored
+// inventories hand triage only the components named in the advisory.
 export interface Inventory {
 	files: InventoryFile[];
 	components: Component[];
@@ -111,4 +120,29 @@ export interface ResolvedAdvisory {
 	records: OsvRecord[];
 	// null on success. Otherwise starts with "lookup failed: ..." or "no package data: ...".
 	lookupError: string | null;
+	// Alias IDs that could not be fetched although other records worked (decision 17).
+	aliasErrors?: string[];
+}
+
+// ---- Triage runs (one Workflow instance per lookup) ----
+
+// A run only moves forward: queued -> running -> verdict_ready -> complete.
+// "failed" can happen from any non-final state. complete and failed are final.
+export type RunStatus = "queued" | "running" | "verdict_ready" | "complete" | "failed";
+
+// pending: not explained yet. ok: the LLM text passed the guard.
+// rejected: the guard refused the text (it is never shown). failed: the LLM call failed.
+export type ExplanationStatus = "pending" | "ok" | "rejected" | "failed";
+
+// What GET /api/runs/<runId> returns. Stored in the session's Durable Object.
+export interface RunView {
+	runId: string;
+	vulnId: string;
+	status: RunStatus;
+	result: TriageResult | null; // set once the deterministic verdict exists
+	explanation: string | null; // only set when explanationStatus is "ok"
+	explanationStatus: ExplanationStatus;
+	explanationIssues: string[]; // guard reasons, empty unless "rejected"
+	error: string | null; // generic message when status is "failed"
+	createdAt: string; // ISO timestamp
 }

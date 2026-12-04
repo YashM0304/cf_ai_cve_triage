@@ -91,7 +91,7 @@ A chat app where a user:
 
 Windows 11, Node 22.17.0, npm 10.9.2, git 2.50.0. Wrangler 4.171.0 works through npx and needs Node 22.12.0 or newer. Logged in to Cloudflare (as of Stage 2). GitHub remote origin is set. gh CLI not installed. Recheck before relying on this.
 
-## Stage 3 findings (2026-12-03)
+## Stage 3 and 4 findings (2026-12-03)
 
 - Deployed at https://cf-ai-cve-triage.yash-malpathak.workers.dev (Durable Object created via `exports`). Right after the first deploy, DO calls returned error 1101 for a few seconds, then worked.
 - vitest installs fine with npm 10.9.2 (the Stage 1 crash came from @cloudflare/vitest-plugin). Tests are plain Node tests of src/core.
@@ -130,3 +130,10 @@ Planned stages:
 9. OSV `versions` list: an exact match of the installed version counts as AFFECTED.
 10. `last_affected`: inclusive upper bound (that version is still affected).
 11. `limit`: ignore for SEMVER/ECOSYSTEM ranges (it only applies to GIT ranges).
+12. GIT ranges alongside SEMVER/ECOSYSTEM ranges: use the version ranges and add a coverage gap. UNKNOWN only when GIT ranges are all there is.
+13. An affected entry with only a `versions` list and no evaluable ranges: an installed version NOT in the list is UNKNOWN ("advisory enumerates affected versions without ranges; later releases may also be affected"), not NOT_AFFECTED.
+14. OSV fetch uses redirect "manual"; any 3xx response is treated as an error (unit tested).
+15. Upload limits: 5 MB request cap, 10 files per session, empty requirements.txt rejected. (The 5 MB request cap no longer applies: since decision 16 the body is the raw file, so the request cap equals the file cap from decision 18.)
+16. CPU design: uploads are sent as the raw request body (no JSON wrapping); the Worker validates sessionId, filename and size, and the Durable Object parses and stores (parsers stay pure in src/core). Triage loads only the components named in the advisory (getComponentsByNames) plus coverage info, never the full inventory.
+17. Partial alias failure: if any alias fetch fails, add a coverage gap naming it.
+18. Upload cap 150 KB (was 2 MB), chosen from production CPU measurements on 2026-12-03 after parsing moved into the Durable Object (raw body upload). DO CPU per upload: 150 KB about 6 ms (5 to 14), 200 KB about 12 ms (7 to 14), 1 MB 30 to 84 ms, 2 MB 58 to 104 ms; Worker CPU is now 1 to 3 ms for small files and 14 to 19 ms at 2 MB. Free plan CPU limit is 10 ms per request; the Workers Paid plan would remove this constraint. The README states this.

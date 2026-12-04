@@ -1,12 +1,18 @@
 // Chat UI for the CVE Triage Assistant.
 // Loaded as a classic script with "defer", so the DOM is ready when this runs.
+// cards.js loads first and provides renderRunCard() and runCardSignature().
 // SECURITY: all message text is shown with textContent, never parsed as HTML.
 "use strict";
 
 const SESSION_KEY = "cveTriageSessionId";
 const MAX_LEN = 2000;
-const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // same 2 MB limit the server enforces
+// Same limit the server enforces (decision 18: keeps parsing inside the free
+// plan's CPU budget).
+const MAX_UPLOAD_BYTES = 150 * 1024;
+const MAX_UPLOAD_LABEL = "150 KB";
 const MAX_WARNINGS_SHOWN = 5;
+const POLL_INTERVAL_MS = 1500;
+const POLL_TIMEOUT_MS = 90 * 1000;
 // Strict UUID v4 shape (the version digit is 4, the variant digit is 8, 9, a or b).
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -19,9 +25,12 @@ const newSessionBtn = document.getElementById("new-session-btn");
 const uploadBtn = document.getElementById("upload-btn");
 const fileInput = document.getElementById("file-input");
 const inventorySummaryEl = document.getElementById("inventory-summary");
+const inventoryHintEl = document.getElementById("inventory-hint");
 
 let sessionId = loadOrCreateSessionId();
 let busy = false;
+// Active polls, keyed by runId. Each entry: { article, vulnId, deadline, timer, signature }.
+const polls = new Map();
 
 // ---- Session ID ----
 
@@ -52,6 +61,11 @@ function saveSessionId(id) {
 
 const LABELS = { user: "You", assistant: "Assistant", info: "Inventory", error: "Error" };
 
+// True when the list is scrolled (nearly) to the bottom.
+function isNearBottom() {
+	return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
+}
+
 // Add one message bubble. kind is "user", "assistant", "info" or "error".
 function addMessage(kind, text) {
 	const item = document.createElement("div");
@@ -70,6 +84,7 @@ function addMessage(kind, text) {
 }
 
 function clearMessages() {
+	stopAllPolling();
 	messagesEl.replaceChildren();
 }
 
@@ -103,7 +118,9 @@ async function callApi(url, options) {
 
 	if (!res.ok) {
 		const msg = data && typeof data.error === "string" ? data.error : "Request failed (HTTP " + res.status + ").";
-		throw new Error(msg);
+		const err = new Error(msg);
+		err.status = res.status; // lets polling tell "not found" apart from a passing failure
+		throw err;
 	}
 	if (data === null) {
 		throw new Error("Unexpected response from the server.");
@@ -121,22 +138,118 @@ function postJson(url, body) {
 
 // ---- Actions ----
 
+// Milliseconds since 1970 for an ISO timestamp. Missing or bad values sort last.
+function timeOf(iso) {
+	const t = Date.parse(iso);
+	return Number.isNaN(t) ? Infinity : t;
+}
+
+// Rebuild the chat after a reload: messages and run cards in time order.
+// A run card goes right after the messages created at or before it (on a tie
+// the message comes first, so "Checking X..." sits above its card).
 async function loadHistory() {
 	setBusy(true);
 	try {
-		const data = await callApi("/api/history?sessionId=" + encodeURIComponent(sessionId));
-		const list = Array.isArray(data.messages) ? data.messages : [];
-		for (const m of list) {
-			// Only known roles are rendered. Anything else is skipped.
-			if (m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string") {
-				addMessage(m.role, m.content);
+		const query = "?sessionId=" + encodeURIComponent(sessionId);
+		const [history, runData] = await Promise.all([callApi("/api/history" + query), callApi("/api/runs" + query)]);
+		// Only known roles are rendered. Anything else is skipped.
+		const messages = (Array.isArray(history.messages) ? history.messages : []).filter(
+			(m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string",
+		);
+		const runs = (Array.isArray(runData.runs) ? runData.runs : []).filter((r) => r && typeof r.runId === "string");
+
+		const deadline = Date.now() + POLL_TIMEOUT_MS; // measured from page load
+		let next = 0; // index of the next message to show
+		for (const run of runs) {
+			while (next < messages.length && timeOf(messages[next].createdAt) <= timeOf(run.createdAt)) {
+				addMessage(messages[next].role, messages[next].content);
+				next++;
 			}
+			addRunCard(run, deadline);
 		}
+		for (; next < messages.length; next++) addMessage(messages[next].role, messages[next].content);
 	} catch (err) {
 		addMessage("error", "Could not load history: " + err.message);
 	} finally {
 		setBusy(false);
 	}
+}
+
+// ---- Run cards and polling ----
+
+function isFinished(run) {
+	return run.status === "complete" || run.status === "failed";
+}
+
+// Add a card for a run, and poll it if it is not finished yet.
+function addRunCard(run, deadline) {
+	const stick = isNearBottom();
+	const article = document.createElement("article");
+	renderRunCard(article, run, false);
+	messagesEl.append(article);
+	if (stick) messagesEl.scrollTop = messagesEl.scrollHeight;
+	if (isFinished(run)) return;
+
+	const poll = { article, vulnId: run.vulnId, deadline, timer: 0, signature: runCardSignature(run, false) };
+	polls.set(run.runId, poll);
+	schedulePoll(run.runId, poll, 0); // first check right away
+}
+
+// Each run has its own chain of timeouts. The next request is scheduled only
+// after the previous one finished, so requests never pile up.
+function schedulePoll(runId, poll, delay) {
+	poll.timer = setTimeout(() => pollRun(runId, poll), delay);
+}
+
+async function pollRun(runId, poll) {
+	const sid = sessionId;
+	let run = null;
+	let stop = false;
+	try {
+		run = await callApi("/api/runs/" + encodeURIComponent(runId) + "?sessionId=" + encodeURIComponent(sid));
+	} catch (err) {
+		// 404 will not fix itself. Other errors (network, 5xx) are retried until the deadline.
+		if (err.status === 404) {
+			stop = true;
+			run = { runId, vulnId: poll.vulnId, status: "failed", error: "this check was not found." };
+		}
+	}
+	// Ignore the answer if this poll was cancelled meanwhile (new session, or stopped).
+	if (polls.get(runId) !== poll || sid !== sessionId) return;
+
+	const timedOut = Date.now() >= poll.deadline;
+	if (run) updateCard(poll, run, timedOut && !isFinished(run));
+	else if (timedOut) poll.article.append(timeoutNote());
+
+	if (stop || timedOut || (run && isFinished(run))) {
+		polls.delete(runId);
+	} else {
+		schedulePoll(runId, poll, POLL_INTERVAL_MS);
+	}
+}
+
+// Re-render a card only when something visible changed (see runCardSignature).
+function updateCard(poll, run, timedOut) {
+	const signature = runCardSignature(run, timedOut);
+	if (signature === poll.signature) return;
+	poll.signature = signature;
+	const stick = isNearBottom();
+	renderRunCard(poll.article, run, timedOut);
+	if (stick) messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+// Used when the last poll failed and the deadline passed, so there is no fresh run to render.
+function timeoutNote() {
+	const p = document.createElement("p");
+	p.className = "banner banner-warning";
+	p.textContent = "Still running after 90 seconds. Reload the page later to see the result.";
+	return p;
+}
+
+// Cancel every pending poll (used by "New session").
+function stopAllPolling() {
+	for (const poll of polls.values()) clearTimeout(poll.timer);
+	polls.clear();
 }
 
 // ---- Inventory ----
@@ -156,8 +269,11 @@ async function refreshInventorySummary() {
 	try {
 		const data = await callApi("/api/inventory?sessionId=" + encodeURIComponent(sessionId));
 		inventorySummaryEl.textContent = describeSummary(data);
+		// Nudge the user to upload first: without an inventory most verdicts are UNKNOWN.
+		inventoryHintEl.hidden = Array.isArray(data.files) && data.files.length > 0;
 	} catch (err) {
 		inventorySummaryEl.textContent = "Inventory: unavailable (" + err.message + ")";
+		inventoryHintEl.hidden = true;
 	}
 }
 
@@ -186,13 +302,21 @@ function describeUpload(file) {
 async function uploadFile(file) {
 	if (busy) return;
 	if (file.size > MAX_UPLOAD_BYTES) {
-		addMessage("error", file.name + " is too large (max 2 MB).");
+		addMessage("error", file.name + " is too large (max " + MAX_UPLOAD_LABEL + "). Larger files would exceed the free plan's CPU limit; upload a smaller lockfile or split requirements files.");
 		return;
 	}
 	setBusy(true);
 	try {
 		const content = await file.text(); // read as UTF-8 text in the browser
-		const data = await postJson("/api/inventory", { sessionId, filename: file.name, content });
+		// The file goes as the raw request body, not wrapped in JSON, so the server
+		// never has to decode a large JSON string. IDs go in the query string.
+		const url =
+			"/api/inventory?sessionId=" + encodeURIComponent(sessionId) + "&filename=" + encodeURIComponent(file.name);
+		const data = await callApi(url, {
+			method: "POST",
+			headers: { "Content-Type": "text/plain; charset=utf-8" },
+			body: content,
+		});
 		if (!data.file || typeof data.file.filename !== "string") throw new Error("Unexpected response from the server.");
 		addMessage("info", describeUpload(data.file));
 	} catch (err) {
@@ -219,6 +343,13 @@ async function sendMessage() {
 		const data = await postJson("/api/chat", { sessionId, message });
 		if (typeof data.reply !== "string") throw new Error("Unexpected response from the server.");
 		addMessage("assistant", data.reply);
+		// One card per vulnerability check the server started. Each polls on its own.
+		const runs = Array.isArray(data.runs) ? data.runs : [];
+		for (const r of runs) {
+			if (!r || typeof r.runId !== "string") continue;
+			const run = { runId: r.runId, vulnId: r.vulnId, status: "queued", result: null, explanationStatus: "pending" };
+			addRunCard(run, Date.now() + POLL_TIMEOUT_MS);
+		}
 	} catch (err) {
 		addMessage("error", err.message);
 	} finally {

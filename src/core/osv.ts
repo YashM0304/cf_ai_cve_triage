@@ -328,7 +328,11 @@ export async function resolveAdvisory(
 	});
 
 	if (records.length > 0) {
-		return { primary, records, lookupError: null };
+		// Decision 17: some aliases may have failed even though others worked.
+		// Report them so the result shows a coverage gap.
+		return failed.length > 0
+			? { primary, records, lookupError: null, aliasErrors: failed }
+			: { primary, records, lookupError: null };
 	}
 
 	const skippedNote = skipped > 0 ? `; ${skipped} other related ID(s) not checked` : "";

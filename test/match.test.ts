@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateRange, NOT_CHECKED_GAP, rangeLabel, triage } from "../src/core/match";
+import { advisoryPackageKeys, evaluateRange, NOT_CHECKED_GAP, rangeLabel, triage } from "../src/core/match";
 import {
 	VERSION_ONLY_NOTE,
 	type Component,
@@ -207,6 +207,64 @@ describe("triage", () => {
 		expect(result.findings[0].evidence).toBe("5.1.0 is listed as an affected version in PYSEC-test-2");
 	});
 
+	describe("versions list without ranges (decision 13)", () => {
+		const versionsOnly: OsvRecord = {
+			id: "PYSEC-test-13",
+			affected: [{ package: { ecosystem: "PyPI", name: "demo" }, versions: ["1.0", "1.1"] }],
+		};
+
+		it("is UNKNOWN when the installed version is not listed and there is no range", () => {
+			const result = triage("X", resolvedOf(versionsOnly), { files: [REQS], components: [pypi("demo", "1.2")] }, NOW);
+			expect(result.findings[0].verdict).toBe("UNKNOWN");
+			expect(result.findings[0].evidence).toBe(
+				"1.2 is not in the affected versions listed by PYSEC-test-13, but the advisory enumerates affected versions without ranges; later releases may also be affected",
+			);
+		});
+
+		it("is still AFFECTED when the installed version is listed", () => {
+			const result = triage("X", resolvedOf(versionsOnly), { files: [REQS], components: [pypi("demo", "1.1")] }, NOW);
+			expect(result.findings[0].verdict).toBe("AFFECTED");
+		});
+
+		it("is UNKNOWN when the only range next to the list is a GIT range", () => {
+			const advisory: OsvRecord = {
+				id: "PYSEC-test-13b",
+				affected: [
+					{
+						package: { ecosystem: "PyPI", name: "demo" },
+						ranges: [{ type: "GIT", events: [{ introduced: "0" }, { fixed: "abc123" }] }],
+						versions: ["1.0"],
+					},
+				],
+			};
+			const result = triage("X", resolvedOf(advisory), { files: [REQS], components: [pypi("demo", "2.0")] }, NOW);
+			expect(result.findings[0].verdict).toBe("UNKNOWN");
+		});
+
+		it("is NOT_AFFECTED when a version range backs the list", () => {
+			const advisory: OsvRecord = {
+				id: "PYSEC-test-13c",
+				affected: [
+					{
+						package: { ecosystem: "PyPI", name: "demo" },
+						ranges: [{ type: "ECOSYSTEM", events: [{ introduced: "0" }, { fixed: "1.2" }] }],
+						versions: ["1.0", "1.1"],
+					},
+				],
+			};
+			const result = triage("X", resolvedOf(advisory), { files: [REQS], components: [pypi("demo", "1.2")] }, NOW);
+			expect(result.findings[0].verdict).toBe("NOT_AFFECTED");
+		});
+	});
+
+	it("adds a coverage gap for aliases that failed to load (decision 17)", () => {
+		const resolved: ResolvedAdvisory = { ...resolvedOf(QS), aliasErrors: ["PYSEC-2099-1"] };
+		const result = triage("X", resolved, { files: [LOCK], components: [npm("qs", "6.5.2")] }, NOW);
+		expect(result.coverageGaps).toContain(
+			"Could not fetch alias records PYSEC-2099-1; their package data was not checked.",
+		);
+	});
+
 	it("is UNKNOWN when the ecosystem has no uploaded file", () => {
 		const result = triage("X", resolvedOf(QS), { files: [REQS], components: [] }, NOW);
 		expect(result.findings[0].verdict).toBe("UNKNOWN");
@@ -371,5 +429,24 @@ describe("triage", () => {
 		const long: OsvRecord = { ...QS, summary: "x".repeat(1000) };
 		const result = triage("X", resolvedOf(long), { files: [], components: [] }, NOW);
 		expect(result.summary).toHaveLength(303);
+	});
+});
+
+describe("advisoryPackageKeys", () => {
+	it("lists each supported package once, normalized, and skips other ecosystems", () => {
+		const record: OsvRecord = {
+			id: "GHSA-test-keys-0001",
+			affected: [
+				{ package: { ecosystem: "npm", name: "qs" } },
+				{ package: { ecosystem: "npm", name: "QS" } },
+				{ package: { ecosystem: "PyPI", name: "Zope.Interface" } },
+				{ package: { ecosystem: "Go", name: "example.com/x" } },
+				{ ranges: [{ type: "GIT", events: [{ introduced: "0" }] }] },
+			],
+		};
+		expect(advisoryPackageKeys([record])).toEqual([
+			{ ecosystem: "npm", name: "qs" },
+			{ ecosystem: "PyPI", name: "zope-interface" },
+		]);
 	});
 });
