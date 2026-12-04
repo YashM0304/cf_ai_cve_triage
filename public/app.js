@@ -5,6 +5,8 @@
 
 const SESSION_KEY = "cveTriageSessionId";
 const MAX_LEN = 2000;
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024; // same 2 MB limit the server enforces
+const MAX_WARNINGS_SHOWN = 5;
 // Strict UUID v4 shape (the version digit is 4, the variant digit is 8, 9, a or b).
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -14,6 +16,9 @@ const form = document.getElementById("chat-form");
 const input = document.getElementById("message-input");
 const sendBtn = document.getElementById("send-btn");
 const newSessionBtn = document.getElementById("new-session-btn");
+const uploadBtn = document.getElementById("upload-btn");
+const fileInput = document.getElementById("file-input");
+const inventorySummaryEl = document.getElementById("inventory-summary");
 
 let sessionId = loadOrCreateSessionId();
 let busy = false;
@@ -45,14 +50,16 @@ function saveSessionId(id) {
 
 // ---- Rendering ----
 
-// Add one message bubble. kind is "user", "assistant" or "error".
+const LABELS = { user: "You", assistant: "Assistant", info: "Inventory", error: "Error" };
+
+// Add one message bubble. kind is "user", "assistant", "info" or "error".
 function addMessage(kind, text) {
 	const item = document.createElement("div");
 	item.className = "message message-" + kind;
 
 	const label = document.createElement("span");
 	label.className = "message-label";
-	label.textContent = kind === "user" ? "You" : kind === "assistant" ? "Assistant" : "Error";
+	label.textContent = LABELS[kind] || "Error";
 
 	const body = document.createElement("span");
 	body.textContent = String(text); // text only, so any HTML in it is shown, not run
@@ -71,6 +78,7 @@ function setBusy(value) {
 	busy = value;
 	sendBtn.disabled = value;
 	newSessionBtn.disabled = value;
+	uploadBtn.disabled = value;
 	thinkingEl.hidden = !value;
 	if (!value) input.focus();
 }
@@ -131,6 +139,70 @@ async function loadHistory() {
 	}
 }
 
+// ---- Inventory ----
+
+// Text for the header, for example "Inventory: 2 files, 845 components (npm, PyPI)".
+function describeSummary(data) {
+	const files = Array.isArray(data.files) ? data.files.length : 0;
+	if (files === 0) return "No inventory uploaded";
+	const count = typeof data.componentCount === "number" ? data.componentCount : 0;
+	const ecosystems = Array.isArray(data.ecosystems) ? data.ecosystems.filter((e) => typeof e === "string") : [];
+	let text = "Inventory: " + files + (files === 1 ? " file, " : " files, ") + count + (count === 1 ? " component" : " components");
+	if (ecosystems.length > 0) text += " (" + ecosystems.join(", ") + ")";
+	return text;
+}
+
+async function refreshInventorySummary() {
+	try {
+		const data = await callApi("/api/inventory?sessionId=" + encodeURIComponent(sessionId));
+		inventorySummaryEl.textContent = describeSummary(data);
+	} catch (err) {
+		inventorySummaryEl.textContent = "Inventory: unavailable (" + err.message + ")";
+	}
+}
+
+// Chat line after a successful upload, for example
+// "Loaded package-lock.json: 812 components (npm, complete)".
+function describeUpload(file) {
+	const coverage =
+		file.format === "requirements"
+			? "PyPI, incomplete: may not list indirect dependencies"
+			: "npm, complete";
+	const lines = ["Loaded " + file.filename + ": " + file.componentCount + " components (" + coverage + ")"];
+
+	const warnings = Array.isArray(file.warnings) ? file.warnings : [];
+	if (warnings.length > 0) {
+		lines.push("Warnings (" + warnings.length + "):");
+		for (const w of warnings.slice(0, MAX_WARNINGS_SHOWN)) {
+			lines.push("- " + String(w));
+		}
+		if (warnings.length > MAX_WARNINGS_SHOWN) {
+			lines.push("...and " + (warnings.length - MAX_WARNINGS_SHOWN) + " more");
+		}
+	}
+	return lines.join("\n");
+}
+
+async function uploadFile(file) {
+	if (busy) return;
+	if (file.size > MAX_UPLOAD_BYTES) {
+		addMessage("error", file.name + " is too large (max 2 MB).");
+		return;
+	}
+	setBusy(true);
+	try {
+		const content = await file.text(); // read as UTF-8 text in the browser
+		const data = await postJson("/api/inventory", { sessionId, filename: file.name, content });
+		if (!data.file || typeof data.file.filename !== "string") throw new Error("Unexpected response from the server.");
+		addMessage("info", describeUpload(data.file));
+	} catch (err) {
+		addMessage("error", "Upload failed: " + err.message);
+	} finally {
+		setBusy(false);
+	}
+	await refreshInventorySummary();
+}
+
 async function sendMessage() {
 	if (busy) return;
 	const message = input.value.trim();
@@ -175,6 +247,7 @@ async function startNewSession() {
 		addMessage("error", "Could not clear the old session on the server (" + resetError + "). Started a new session anyway.");
 	}
 	setBusy(false);
+	await refreshInventorySummary();
 }
 
 // ---- Event wiring ----
@@ -195,4 +268,17 @@ input.addEventListener("keydown", (event) => {
 
 newSessionBtn.addEventListener("click", startNewSession);
 
+// The visible button opens the hidden file picker.
+uploadBtn.addEventListener("click", () => {
+	if (!busy) fileInput.click();
+});
+
+fileInput.addEventListener("change", () => {
+	const file = fileInput.files && fileInput.files[0];
+	// Clear the value so choosing the same file again still fires "change".
+	fileInput.value = "";
+	if (file) uploadFile(file);
+});
+
 loadHistory();
+refreshInventorySummary();

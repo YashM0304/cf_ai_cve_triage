@@ -141,3 +141,110 @@ Explain in plain language, using this project's actual code:
 - Problems, workarounds, or anything you were unsure about
 - Git commit hash and push result
 ````
+
+## Stage 3
+
+````text
+Read CLAUDE.md first. Stage 2 is complete and approved.
+
+## Stage 3 goal
+The deterministic vulnerability engine: inventory upload and parsing, OSV client with alias following, version comparison, range evaluation, verdicts, and unit tests. No Workflow and no LLM explanation yet (Stage 4). The LLM is not involved in any Stage 3 logic.
+
+## Scope limits
+- Ecosystems: npm (package-lock.json v2/v3; v1 if easy) and PyPI (requirements.txt). Nothing else this stage. Any other ecosystem in an advisory = UNKNOWN "ecosystem not covered by inventory".
+- Keep code readable over clever. Each core module should be understandable on its own. Pure functions in src/core/ with no Cloudflare imports, so they can be unit tested in plain Node.
+
+## Step 1 (main agent, before subagents): shared types
+Create src/core/types.ts with the shared contract, then spawn subagents. Suggested shape (adjust if needed, but all subagents must use this file):
+- Component { ecosystem: "npm" | "PyPI"; name: string (normalized: npm lowercase, PyPI PEP 503 normalized); version: string | null; source: string (e.g. "package-lock.json: node_modules/express/node_modules/qs") }
+- InventoryFile { filename; format: "package-lock" | "requirements"; complete: boolean (true only for package-lock); componentCount; warnings: string[]; uploadedAt }
+- Minimal OSV types: OsvRecord { id, aliases?, related?, summary?, details?, withdrawn?, affected?, severity?, references?, database_specific? }, OsvAffected { package?: {ecosystem, name}, ranges?, versions? }, OsvRange { type, events }, OsvEvent { introduced?, fixed?, last_affected?, limit? }
+- Verdict = "AFFECTED" | "NOT_AFFECTED" | "NOT_PRESENT" | "UNKNOWN"
+- Finding { verdict, ecosystem, package, installedVersion, source, evidence (deterministic human-readable reason), fixedVersions: string[] }
+- TriageResult { queryId, recordsUsed: string[], aliases, summary, severity: string[], withdrawn: string | null (date), overall: Verdict, findings: Finding[], coverageGaps: string[], references: string[], lookupError: string | null, note: "Version-based only. Does not confirm whether the vulnerable code path is reachable.", completedAt }
+
+## Step 2: three subagents in parallel
+
+### Subagent A: inventory parsing and storage
+- src/core/parsers.ts:
+  - package-lock.json v2/v3: read the "packages" map. Skip the root "" entry and "link": true entries. Derive the package name from the LAST "node_modules/" segment of the path (handle scoped names like node_modules/@babel/core), or use entry.name if present. Keep every installed copy (the same package can appear at several paths with different versions). v1 "dependencies" tree support if straightforward. format "package-lock", complete true.
+  - requirements.txt: one requirement per line; ignore blanks, comments, and option lines starting with "-" (record a warning for -r/-c includes, not followed). Strip environment markers (";...") and extras ("[...]"). Only "==" pins give a version; anything else (>=, ~=, unpinned) gives version null plus a warning. Normalize names per PEP 503. format "requirements", complete false.
+  - Detect the format from filename plus content. Unsupported or malformed files throw a clear error.
+- Durable Object (src/session.ts): add tables for components and inventory files. Uploading a file with the same filename replaces that file's components. Add RPC methods: saveInventory(file, components), getInventory() -> { files, components }, and make reset() clear them too.
+- Worker routes (src/index.ts):
+  - POST /api/inventory body {sessionId, filename, content (string)}: reject content over 2 MB (check before parsing) with 413, parse, store, return {file: InventoryFile} with warnings.
+  - GET /api/inventory?sessionId= returns {files, componentCount, ecosystems}. Do not return the full component list (could be huge).
+- Frontend: enable the upload button (file picker, read as text, POST it), show a short line in the chat like "Loaded package-lock.json: 812 components (npm, complete)" plus any warnings, and show the current inventory summary in the header. textContent only.
+- Unit tests for both parsers using small fixture files in test/fixtures/, including a nested duplicate copy, a scoped package, a link entry, and requirements lines with extras, markers, comments, unpinned specs, and -r.
+
+### Subagent B: version comparison and matching
+- src/core/versions.ts:
+  - compareNpm(a, b) using the "semver" package. Return null if either version does not parse.
+  - comparePypi(a, b): implement PEP 440 ordering (epoch, release with trailing zeros ignored, pre-release a/b/rc, post, dev, with dev-only releases sorting before pre-releases). Return null if unparseable. Do not use an external library unless it is tiny and well known; explain the choice.
+  - compareVersions(ecosystem, a, b) dispatches; null for any other ecosystem.
+- src/core/match.ts:
+  - evaluateRange(ecosystem, version, range), following the OSV schema algorithm: sort events by version ("0" is lowest), walk them; introduced sets affected when v >= introduced; fixed clears it when v >= fixed; last_affected clears it when v > last_affected (inclusive bound, decision 10); ignore limit (decision 11). Only SEMVER and ECOSYSTEM range types are evaluable; GIT ranges are not. Any comparison that returns null makes the range result unknown, never false.
+  - Exact match in the affected entry's "versions" list = AFFECTED (decision 9).
+  - triage(queryId, records, inventory) -> TriageResult. Group affected entries by (ecosystem, normalized name) across ALL merged records and evaluate EVERY entry and range before deciding (decision 2). Verdict rules:
+    - Any range says affected -> AFFECTED.
+    - Else any range unknown (unparseable version, only GIT ranges, no ranges and no versions list) -> UNKNOWN with the reason.
+    - Else -> NOT_AFFECTED.
+    - Package installed with version null -> UNKNOWN "version not pinned".
+    - Package not in inventory: if that ecosystem is covered by a complete file (package-lock) -> NOT_PRESENT; if only by an incomplete file (requirements.txt) -> UNKNOWN "file may not list indirect dependencies" (decision 7); if the ecosystem is not covered at all -> UNKNOWN "ecosystem not covered by inventory".
+    - One Finding per installed copy (decision 2).
+    - overall = worst across findings, order AFFECTED > UNKNOWN > NOT_AFFECTED > NOT_PRESENT; no findings -> UNKNOWN.
+    - evidence strings must name the range, e.g. "6.5.2 is inside affected range >=6.5.0 <6.5.3".
+    - coverageGaps always includes the fixed text about vendored code, OS packages, container images and runtimes not being checked, plus any specific gaps found.
+    - withdrawn: set from the record and keep computing verdicts (decision 8).
+- Thorough unit tests with SYNTHETIC OSV fixtures (do not claim they are real advisories): multiple ranges for one package (backport branches), introduced "0", last_affected, limit ignored, versions list, GIT-only ranges, unparseable versions, prerelease ordering, PEP 440 cases (1.0.dev1 < 1.0a1 < 1.0b2 < 1.0rc1 < 1.0 < 1.0.post1, 1.0 == 1.0.0, epochs), two installed copies with different verdicts, NOT_PRESENT vs UNKNOWN for complete vs incomplete files.
+
+### Subagent C: OSV client
+- src/core/osv.ts:
+  - isValidVulnId(id): strict allowlist regex for CVE-YYYY-NNNN+, GHSA-xxxx-xxxx-xxxx (GHSA alphabet), PYSEC-YYYY-N+. Reject everything else. Normalize case where the format allows it.
+  - fetchOsvRecord(id, fetchFn = fetch): GET https://api.osv.dev/v1/vulns/{id} with a timeout (AbortSignal.timeout, about 8 s). Only ever this host. 404 -> null. Other failures throw a typed error.
+  - resolveAdvisory(id, fetchFn): fetch the record; collect its aliases and related IDs that pass isValidVulnId; fetch them in parallel (cap at 5); merge. Return { records: [the ones with usable data], lookupError: string | null }. If the main record is missing and no alias has package data, set lookupError so triage returns UNKNOWN "lookup failed" or "no package data" (decision 6), with the exact reason distinguished.
+  - Trim each record before returning: keep only the fields in OsvRecord, truncate details to 2000 chars (untrusted text, stays data).
+  - The fetch function is injectable so tests never hit the network.
+- Unit tests with a fake fetch: CVE record with only GIT ranges whose GHSA alias has npm data (models the real CVE-2022-24999 case the orientation found), 404, timeout/network error, invalid IDs (including path traversal attempts like "../" and URL-encoded tricks), alias cap.
+
+## Step 3: main agent integration
+1. Testing setup: add vitest as a dev dependency for plain Node tests of src/core (no Workers test pool needed). Stage 1 hit an npm 10.9.2 crash with the template's test packages. If installing vitest crashes, try `npm install --legacy-peer-deps` and report. Do NOT upgrade global npm without asking me. Add "test": "vitest run" to package.json.
+2. Temporary route POST /api/triage body {sessionId, vulnId}: validate the ID, resolveAdvisory, load inventory from the DO, triage, return the TriageResult. Mark it in a comment as temporary (Stage 4 moves this into a Workflow). Do not call the LLM.
+3. Small fix from Stage 2 review: when trimming chat history for the LLM, drop leading assistant messages so the history sent always starts with a user message.
+4. CPU check: generate a large synthetic package-lock.json (about 2,000 packages, close to 2 MB), time parsing plus a full triage in Node, and report the milliseconds. Note that the free plan allows 10 ms CPU per request and that wrangler dev does not enforce it.
+5. Run all tests, typecheck, wrangler dry-run.
+6. Live checks with `npx wrangler dev` (real OSV calls, no AI calls). Create small test inventories and run /api/triage:
+   a) CVE-2022-24999 (qs) with qs 6.5.2 installed. I expect AFFECTED. Verify against the actual OSV record and tell me which records were used.
+   b) Same CVE with qs 6.5.3 (I believe this is a patched backport). Expect NOT_AFFECTED. Again verify against the record, not my belief.
+   c) Same CVE, package-lock with no qs -> NOT_PRESENT.
+   d) Same CVE, only a requirements.txt uploaded -> UNKNOWN with the "ecosystem not covered" reason.
+   e) A PyPI advisory of your choice from OSV with a requirements.txt that pins an affected version -> AFFECTED; and an unpinned line for the same package -> UNKNOWN.
+   f) An invalid ID (e.g. "../etc") -> 400, no outbound request made.
+   g) A well-formed but nonexistent ID -> UNKNOWN with lookupError.
+   If any result disagrees with my expectations, trust the OSV data, explain the difference, and tell me.
+7. Test deploy: run `npx wrangler deploy` (I approve this deploy). Then on the live workers.dev URL: load the page, call GET /api/history for a new session, upload a tiny inventory, and run one /api/triage (no AI calls). Report the URL. This verifies the Durable Object exports config works in production before we build further on it.
+8. Update README (what works now, how to test triage from PowerShell, verdict meanings table, limitations). No em dashes.
+9. Append this full prompt to PROMPTS.md under "## Stage 3".
+10. Commit "Stage 3: deterministic vulnerability engine" and git push.
+
+## Teaching section for the report
+Explain in plain language, using this project's code:
+- How OSV represents affected versions (ranges, events, versions list), using the real qs record as the example
+- Walk through evaluateRange step by step for qs 6.5.2 and 6.5.3
+- Why PEP 440 needs its own comparison and one example where naive string or semver comparison gives the wrong answer
+- Why a package missing from requirements.txt is UNKNOWN but missing from package-lock.json is NOT_PRESENT
+- Why the LLM is kept out of the verdict entirely
+- How the ID allowlist and fixed host prevent SSRF and path tricks
+
+## Report format (end with exactly this)
+### Stage 3 Report
+- Files created/changed per subagent (one-line purpose each)
+- Test summary (counts per file, all passing?)
+- CPU measurement results
+- Live check results a) to g) (verdict, evidence line, records used)
+- Deploy result and live URL, plus the production check results
+- Typecheck and dry-run results
+- Teaching section
+- Problems, disagreements with my expectations, open questions
+- Git commit hash and push result
+````

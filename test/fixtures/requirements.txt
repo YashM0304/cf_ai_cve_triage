@@ -1,0 +1,21 @@
+# Python dependencies
+Django_REST.framework==3.14.0
+requests[security,socks]==2.31.0 ; python_version >= "3.8"
+flask==2.0.1  # pinned for CVE testing
+
+numpy
+pandas>=1.5
+urllib3~=1.26.0
+arbitrary===1.0+local
+wild==1.*
+ranged>=1.0,<2.0
+hashed==1.2.3 --hash=sha256:abcdef
+-r other-requirements.txt
+--constraint constraints.txt
+-e git+https://github.com/example/proj.git#egg=proj
+--index-url https://pypi.org/simple
+direct @ https://example.com/direct-1.0.tar.gz
+git+https://github.com/example/other.git#egg=other
+!!!not a requirement
+PyYAML==6.0 \
+    --hash=sha256:abc

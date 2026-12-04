@@ -1,16 +1,21 @@
 # cf_ai_cve_triage
 
-This project is a chat app that helps answer "Am I affected by this vulnerability?" You will upload a list of your project's dependencies and ask about a CVE or GHSA ID. Tested code will compare your versions with the public OSV advisory and choose the verdict. Llama 3.3 on Cloudflare Workers AI will only explain that verdict, never decide it. When evidence is missing, the answer will be UNKNOWN.
+This project is a chat app that helps answer "Am I affected by this vulnerability?" You upload a list of your project's dependencies and ask about a CVE, GHSA or PYSEC ID. Tested code compares your versions with the public OSV advisory and chooses the verdict. Llama 3.3 on Cloudflare Workers AI will only explain that verdict, never decide it. When evidence is missing, the answer is UNKNOWN.
 
 Status: work in progress.
 
 ## What works now
 
-- A chat page in the browser, served by the Worker.
-- Each browser gets its own chat session. The conversation is saved, so it is still there after a page reload or a server restart.
-- Llama 3.3 answers using the last 10 messages of the conversation, so follow-up questions work.
-- "New session" deletes the saved conversation and starts a fresh one.
-- Not yet: uploading dependency files and checking vulnerabilities. Those come in later stages.
+- A chat page in the browser, with saved per-browser sessions and Llama 3.3 chat.
+- Uploading `package-lock.json` (npm, lockfile v1, v2 and v3) or `requirements.txt` (PyPI). The header shows a summary of what is loaded.
+- A deterministic triage engine, called through `POST /api/triage`:
+  - looks up the advisory on OSV and follows aliases when needed;
+  - compares versions (npm semver and Python PEP 440);
+  - returns one verdict per installed copy, with evidence, fixed versions and coverage gaps.
+- 128 unit tests for the engine.
+- Not yet:
+  - Triage from the chat box. Stage 4 moves triage into a Workflow and adds the LLM explanation.
+  - CycloneDX SBOMs and other ecosystems.
 
 ## Run it (Windows PowerShell)
 
@@ -22,25 +27,31 @@ You need Node.js 22.12 or newer and a free Cloudflare account. Run these command
 npm install
 ```
 
-2. Log in to Cloudflare. Your browser will open:
+2. Run the unit tests. They need no account and make no network calls:
+
+```powershell
+npm test
+```
+
+3. Log in to Cloudflare. Your browser will open:
 
 ```powershell
 npx wrangler login
 ```
 
-3. Start the Worker:
+4. Start the Worker:
 
 ```powershell
 npx wrangler dev
 ```
 
-4. Open the chat page at http://localhost:8787 in your browser.
+5. Open the chat page at http://localhost:8787 in your browser.
 
 Press Ctrl+C in the PowerShell window to stop the Worker.
 
-**Quota note:** Workers AI calls use your real Cloudflare account quota, even in local development.
+**Quota note:** Workers AI calls use your real Cloudflare account quota, even in local development. Triage makes no AI calls.
 
-### Test the API from PowerShell (optional)
+## Test triage from PowerShell
 
 Open a second PowerShell window while `npx wrangler dev` is running.
 
@@ -50,61 +61,118 @@ Make a session ID:
 $sid = [guid]::NewGuid().ToString()
 ```
 
-Send a chat message:
+Build a tiny lockfile with one vulnerable package:
 
 ```powershell
-Invoke-RestMethod -Uri http://localhost:8787/api/chat -Method Post -ContentType "application/json" -Body (@{ sessionId = $sid; message = "What is a CVE?" } | ConvertTo-Json)
+$lock = '{"lockfileVersion":3,"packages":{"":{"name":"demo"},"node_modules/qs":{"version":"6.5.2"}}}'
 ```
 
-Read the saved conversation:
+Upload it:
 
 ```powershell
-(Invoke-RestMethod -Uri "http://localhost:8787/api/history?sessionId=$sid").messages
+Invoke-RestMethod -Uri http://localhost:8787/api/inventory -Method Post -ContentType "application/json" -Body (@{ sessionId = $sid; filename = "package-lock.json"; content = $lock } | ConvertTo-Json)
 ```
 
-Delete the conversation:
+Run the triage:
 
 ```powershell
-Invoke-RestMethod -Uri http://localhost:8787/api/session/reset -Method Post -ContentType "application/json" -Body (@{ sessionId = $sid } | ConvertTo-Json)
+$r = Invoke-RestMethod -Uri http://localhost:8787/api/triage -Method Post -ContentType "application/json" -Body (@{ sessionId = $sid; vulnId = "CVE-2022-24999" } | ConvertTo-Json)
 ```
+
+Show the overall verdict and the findings:
+
+```powershell
+$r.overall
+$r.findings | Format-List
+```
+
+Expected result: `AFFECTED`, with the evidence "6.5.2 is inside affected range >=6.5.0 <6.5.3 (GHSA-hrpp-h998-j3pp)".
+
+To upload a real file, use the "Upload inventory" button on the chat page. You can also replace `$lock` with the file contents:
+
+```powershell
+$lock = Get-Content .\package-lock.json -Raw
+```
+
+## Verdicts
+
+| Verdict | Meaning |
+| --- | --- |
+| AFFECTED | The installed version is inside a vulnerable range, or is listed as an affected version |
+| NOT_AFFECTED | The package is installed, and its version is outside every vulnerable range |
+| NOT_PRESENT | A complete lockfile (`package-lock.json`) covers that ecosystem, and the package is not in it |
+| UNKNOWN | The app cannot decide. See the reasons below |
+
+Reasons for UNKNOWN:
+
+- The version is not pinned, or cannot be parsed.
+- The ecosystem is not covered by the uploaded files.
+- The package is missing from `requirements.txt`, which may not list indirect dependencies.
+- The advisory only gives GIT commit ranges.
+- The OSV lookup failed, or the advisory has no package data.
+
+Every result:
+
+- Lists the OSV records it used (`recordsUsed`).
+- Lists what was not checked (`coverageGaps`).
+- Carries this note: "Version-based only. Does not confirm whether the vulnerable code path is reachable."
+- Shows withdrawn advisories in the `withdrawn` field, with verdicts still computed.
 
 ## API
 
 | Method and path | Body or query | Success response |
 | --- | --- | --- |
-| `POST /api/chat` | `{"sessionId", "message"}` (message 1 to 2000 characters) | `{"reply": "..."}` |
-| `GET /api/history` | `?sessionId=<uuid>` | `{"messages": [{"role", "content", "createdAt"}]}`, oldest first |
+| `POST /api/chat` | `{"sessionId", "message"}` | `{"reply"}` |
+| `GET /api/history` | `?sessionId=` | `{"messages": [...]}` |
+| `POST /api/inventory` | `{"sessionId", "filename", "content"}` (content at most 2 MB) | `{"file": {...}}` with warnings |
+| `GET /api/inventory` | `?sessionId=` | `{"files", "componentCount", "ecosystems"}` |
+| `POST /api/triage` (temporary) | `{"sessionId", "vulnId"}` | a triage result |
 | `POST /api/session/reset` | `{"sessionId"}` | `{"ok": true}` |
 
 Errors are JSON `{"error": "..."}`:
 
-- 400: bad input, including a session ID that is not a UUID v4.
+- 400: bad input.
 - 404: unknown API path.
-- 405: wrong HTTP method.
+- 405: wrong method.
+- 409: more than 10 files in a session.
+- 413: upload too large.
 - 502: the AI service failed.
 
 ## Architecture so far
 
 ```
-Browser (public/index.html, app.js, style.css)
+Browser (public/)
    |  fetch /api/...
    v
 Worker (src/index.ts): checks input, routes requests
-   |                               |
-   |  RPC: addMessage, getHistory  |  env.AI.run(...)
-   v                               v
-TriageSession Durable Object      Workers AI (Llama 3.3)
-(src/session.ts), one per session,
-with its own SQLite database
+   |                         |                          |
+   | RPC                     | fetch (fixed host)       | env.AI.run (chat only)
+   v                         v                          v
+TriageSession Durable     api.osv.dev               Workers AI (Llama 3.3)
+Object (src/session.ts):
+messages, inventory files
+and components in SQLite
+
+src/core/ (pure TypeScript, no Cloudflare imports, unit tested):
+  parsers.ts   package-lock.json and requirements.txt
+  osv.ts       ID allowlist, OSV client, alias following
+  versions.ts  npm semver and PEP 440 comparison
+  match.ts     range evaluation and verdicts
 ```
 
-- **Static assets:** Cloudflare serves the files in `public/` directly. Requests that match no file, such as `/api/chat`, go to the Worker.
-- **Worker:** checks every request and turns the session ID into the matching Durable Object.
-- **Durable Object:** stores the newest 50 messages in SQLite and deletes older ones.
-- **Workers AI:** gets a short system prompt plus the last 10 messages.
+## Limitations
+
+- **Versions only.** The app does not check whether your code actually calls the vulnerable function.
+- **Two ecosystems.** Only npm and PyPI are supported. Other ecosystems in an advisory become UNKNOWN.
+- **`requirements.txt` is incomplete by nature.** Only exact `==` pins can be checked, and included files (`-r`) are not followed.
+- **Not checked at all:** vendored code, OS packages, container images and language runtimes.
+- **Large uploads use more CPU than the free plan allows.** A 2 MB lockfile used about 40 to 55 ms of Worker CPU in production. The free plan's limit is 10 ms per request. The requests succeeded in testing, but this is a known risk.
 
 ## Security notes
 
-- **The session ID works like a password.** The browser makes a random ID and keeps it in localStorage. Anyone who knows that ID can read or delete the session. This is acceptable for a demo. A production version would need real login and checks on who may open each session.
-- **Message text is shown as plain text in the browser, never as HTML.** A Content Security Policy also blocks inline scripts.
-- **Bad input is rejected before it reaches the database or the AI.** Session IDs must match a strict UUID v4 pattern, and messages are limited to 2000 characters.
+- **The session ID works like a password.** Anyone who knows a session ID can read or delete that session. This is acceptable for a demo. A production version would need real login.
+- **Output is always shown as text, never as HTML.** A Content Security Policy also blocks inline scripts.
+- **Advisory IDs are allowlisted.** Only CVE, GHSA and PYSEC IDs that match a strict pattern are accepted.
+- **The app only ever calls `https://api.osv.dev`.** Redirects are not followed.
+- **OSV text is untrusted data.** It is trimmed and length-capped.
+- **The LLM never decides or changes a verdict.**

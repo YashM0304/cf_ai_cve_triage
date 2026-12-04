@@ -1,0 +1,114 @@
+// Shared types for the vulnerability engine.
+// Everything in src/core is plain TypeScript with no Cloudflare imports,
+// so it can be unit tested in Node.
+
+export type Ecosystem = "npm" | "PyPI";
+
+// One installed package found in an uploaded inventory file.
+export interface Component {
+	ecosystem: Ecosystem;
+	// Normalized name: npm lowercase, PyPI per PEP 503 (lowercase, runs of -_. become -).
+	name: string;
+	// Exact installed version, or null when the file does not pin one.
+	version: string | null;
+	// Where it came from, e.g. "package-lock.json: node_modules/express/node_modules/qs".
+	source: string;
+}
+
+// Summary of one uploaded file.
+export interface InventoryFile {
+	filename: string;
+	format: "package-lock" | "requirements";
+	// True only when the file lists every installed package (package-lock.json).
+	complete: boolean;
+	componentCount: number;
+	warnings: string[];
+	uploadedAt: string; // ISO timestamp
+}
+
+export interface Inventory {
+	files: InventoryFile[];
+	components: Component[];
+}
+
+// ---- Minimal OSV schema (https://ossf.github.io/osv-schema/) ----
+// Only the fields this app uses. All text in these records is untrusted input.
+
+export interface OsvEvent {
+	introduced?: string;
+	fixed?: string;
+	last_affected?: string;
+	limit?: string;
+}
+
+export interface OsvRange {
+	type: string; // "SEMVER" | "ECOSYSTEM" | "GIT"
+	events: OsvEvent[];
+}
+
+export interface OsvAffected {
+	package?: { ecosystem: string; name: string };
+	ranges?: OsvRange[];
+	versions?: string[];
+}
+
+export interface OsvRecord {
+	id: string;
+	aliases?: string[];
+	related?: string[];
+	summary?: string;
+	details?: string;
+	withdrawn?: string;
+	affected?: OsvAffected[];
+	severity?: { type: string; score: string }[];
+	references?: { type: string; url: string }[];
+	database_specific?: Record<string, unknown>;
+}
+
+// ---- Triage output ----
+
+export type Verdict = "AFFECTED" | "NOT_AFFECTED" | "NOT_PRESENT" | "UNKNOWN";
+
+// One verdict for one installed copy of one affected package
+// (or for a package that is not installed).
+export interface Finding {
+	verdict: Verdict;
+	ecosystem: string;
+	package: string;
+	installedVersion: string | null;
+	source: string | null; // inventory entry, or null when the package is not installed
+	evidence: string; // deterministic, human-readable reason
+	fixedVersions: string[];
+}
+
+export const VERSION_ONLY_NOTE =
+	"Version-based only. Does not confirm whether the vulnerable code path is reachable.";
+
+export interface TriageResult {
+	queryId: string;
+	recordsUsed: string[]; // every OSV record ID whose data was used
+	aliases: string[];
+	summary: string;
+	severity: string[];
+	withdrawn: string | null; // date the advisory was withdrawn, if it was
+	overall: Verdict;
+	findings: Finding[];
+	coverageGaps: string[];
+	references: string[];
+	lookupError: string | null;
+	note: typeof VERSION_ONLY_NOTE;
+	completedAt: string; // ISO timestamp
+}
+
+// Result of looking up an advisory and its aliases.
+// triage() takes this as input.
+export interface ResolvedAdvisory {
+	// The queried record itself (trimmed), even if it has no package data.
+	// Used for summary, aliases, severity, withdrawn. null if it was not found.
+	primary: OsvRecord | null;
+	// Records whose affected entries were merged, the queried one first when usable.
+	// "Usable" = has at least one affected entry with a package.
+	records: OsvRecord[];
+	// null on success. Otherwise starts with "lookup failed: ..." or "no package data: ...".
+	lookupError: string | null;
+}

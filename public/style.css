@@ -79,6 +79,12 @@ body {
 	font-size: 0.9rem;
 }
 
+.inventory-summary {
+	margin: 0.25rem 0 0;
+	font-size: 0.85rem;
+	font-weight: 600;
+}
+
 .header-actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -128,6 +134,13 @@ body {
 .message-assistant {
 	align-self: flex-start;
 	background: var(--assistant-bg);
+}
+
+.message-info {
+	align-self: stretch;
+	max-width: none;
+	background: var(--assistant-bg);
+	border: 1px dashed var(--border);
 }
 
 .message-error {

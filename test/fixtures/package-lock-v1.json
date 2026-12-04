@@ -1,0 +1,27 @@
+{
+  "name": "old-app",
+  "version": "1.0.0",
+  "lockfileVersion": 1,
+  "requires": true,
+  "dependencies": {
+    "express": {
+      "version": "4.17.1",
+      "requires": { "qs": "6.7.0" },
+      "dependencies": {
+        "qs": { "version": "6.7.0" }
+      }
+    },
+    "qs": { "version": "6.11.0" },
+    "@babel/core": {
+      "version": "7.22.5",
+      "dependencies": {
+        "@babel/helper": {
+          "version": "1.0.0",
+          "dependencies": {
+            "deep": { "version": "3.0.0" }
+          }
+        }
+      }
+    }
+  }
+}

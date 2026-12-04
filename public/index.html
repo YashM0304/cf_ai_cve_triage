@@ -23,12 +23,12 @@
 				<div class="title-block">
 					<h1>CVE Triage Assistant</h1>
 					<p class="tagline">Check whether a vulnerability affects your dependencies, with evidence.</p>
+					<p id="inventory-summary" class="inventory-summary">Inventory: loading...</p>
 				</div>
 				<div class="header-actions">
-					<!-- Placeholder for Stage 3. Disabled so it cannot be used yet. -->
-					<button type="button" id="upload-btn" class="btn btn-secondary" disabled aria-disabled="true">
-						Upload inventory (coming soon)
-					</button>
+					<!-- The real file picker is hidden; the button opens it. -->
+					<input type="file" id="file-input" accept=".json,.txt" hidden />
+					<button type="button" id="upload-btn" class="btn btn-secondary">Upload inventory</button>
 					<button type="button" id="new-session-btn" class="btn btn-secondary">New session</button>
 				</div>
 			</header>

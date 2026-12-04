@@ -91,6 +91,13 @@ A chat app where a user:
 
 Windows 11, Node 22.17.0, npm 10.9.2, git 2.50.0. Wrangler 4.171.0 works through npx and needs Node 22.12.0 or newer. Logged in to Cloudflare (as of Stage 2). GitHub remote origin is set. gh CLI not installed. Recheck before relying on this.
 
+## Stage 3 findings (2026-12-03)
+
+- Deployed at https://cf-ai-cve-triage.yash-malpathak.workers.dev (Durable Object created via `exports`). Right after the first deploy, DO calls returned error 1101 for a few seconds, then worked.
+- vitest installs fine with npm 10.9.2 (the Stage 1 crash came from @cloudflare/vitest-plugin). Tests are plain Node tests of src/core.
+- CPU (production, via wrangler tail): a 1.96 MB lockfile upload used 42 to 55 ms Worker CPU plus 23 to 28 ms in the Durable Object; triage on 2,001 components used 9 ms. The free limit is 10 ms per request; these requests still succeeded.
+- OSV: lowercase IDs return 404, so IDs are normalized before fetching. CVE-2024-22195 (Jinja2) also needs alias following (GHSA-h5c8-rqwp-cp95, PYSEC-2026-1473).
+
 ## Working agreement
 
 - Work in stages. The user gives one stage prompt at a time. Do only what it asks.
