@@ -1,10 +1,12 @@
 # Prompts
 
+Workflow: the stage prompts below were drafted in a separate planning conversation with Claude, then reviewed and run by me in Claude Code. Each stage ended with a report that I reviewed before approving the next stage.
+
 This project was built with Claude Code in staged prompts.
 
 ## Orientation
 
-Summary: Create the project folder on the Desktop, check the computer's tools, and confirm facts in the Cloudflare docs. Save the project background, design rules, architecture, and working agreement in CLAUDE.md. Do not write application code. End with an orientation report.
+ORIENTATION_PROMPT_HERE
 
 ## Stage 1
 

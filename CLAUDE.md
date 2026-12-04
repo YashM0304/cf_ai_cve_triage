@@ -4,13 +4,11 @@ Read this file first. It holds the context from the orientation session (2026-12
 
 ## Project folder
 
-`C:\Users\yashl\OneDrive\Desktop\cf_ai_cve_triage`
-
-Do all project work inside this folder. Do not create or change files anywhere else.
+Do all project work inside this repository. Do not create or change files anywhere else.
 
 ## Background
 
-The user is applying for the Zero Day Engineer role at Cloudflare. An optional assignment fast-tracks candidates: build an AI-powered app on Cloudflare and submit the GitHub repo URL. AI-assisted coding is allowed, but the prompt history must be submitted.
+This project is the optional AI app assignment for the Zero Day Engineer role at Cloudflare: build an AI-powered app on Cloudflare and submit the GitHub repo URL. AI-assisted coding is allowed, but the prompt history must be submitted.
 
 Assignment requirements:
 
@@ -86,10 +84,6 @@ A chat app where a user:
 **OSV API (tested live)**
 - `CVE-2022-24999` returns only GIT commit ranges and no package. It lists alias `GHSA-hrpp-h998-j3pp`.
 - `GHSA-hrpp-h998-j3pp` returns npm package `qs` with 9 SEMVER ranges, one `affected` entry per range.
-
-## Environment (checked 2026-12-03)
-
-Windows 11, Node 22.17.0, npm 10.9.2, git 2.50.0. Wrangler 4.171.0 works through npx and needs Node 22.12.0 or newer. Logged in to Cloudflare (as of Stage 2). GitHub remote origin is set. gh CLI not installed. Recheck before relying on this.
 
 ## Stage 3 and 4 findings (2026-12-03)
 
