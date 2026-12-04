@@ -3,9 +3,10 @@
 export { TriageSession } from "./session";
 export { TriageWorkflow } from "./workflow";
 
-import { buildChatContext, extractVulnIds, lookupReply } from "./core/chat";
+import { buildChatContext, extractVulnIds } from "./core/chat";
 import { startWithUserMessage } from "./core/history";
-import type { RunParams } from "./core/pipeline";
+import { startLookups } from "./core/lookups";
+import type { RunStatus } from "./core/types";
 
 const MAX_MESSAGE_LENGTH = 2000;
 // How many recent messages (including the new one) the LLM sees.
@@ -185,7 +186,7 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
 	// A message that names vulnerability IDs starts lookups instead of an LLM reply.
 	const vulnIds = extractVulnIds(message);
 	if (vulnIds.length > 0) {
-		return startLookups(env, sessionId, vulnIds);
+		return handleLookups(env, sessionId, vulnIds);
 	}
 
 	// The window may start with an assistant reply; the model should see a user message first.
@@ -220,31 +221,16 @@ async function handleChat(request: Request, env: Env): Promise<Response> {
 
 // Starts one Workflow instance per vulnerability ID. The LLM is not called:
 // the reply is fixed text, and results arrive later through /api/runs.
-async function startLookups(env: Env, sessionId: string, vulnIds: string[]): Promise<Response> {
+// The logic lives in src/core/lookups.ts so it can be tested with fakes.
+async function handleLookups(env: Env, sessionId: string, vulnIds: string[]): Promise<Response> {
 	const session = getSession(env, sessionId);
-	const runs: { runId: string; vulnId: string }[] = [];
-
-	// Store the reply before creating the runs, so its timestamp comes first and
-	// a reloaded page shows "Checking ..." above the result cards.
-	const reply = lookupReply(vulnIds);
-	await session.addMessage("assistant", reply);
-
-	for (const vulnId of vulnIds) {
-		const runId = crypto.randomUUID();
-		// Record the run first, so it exists when the Workflow starts reporting.
-		await session.createRun(runId, vulnId);
-		try {
-			const params: RunParams = { sessionId, runId, vulnId };
-			// The run ID doubles as the Workflow instance ID.
-			await env.TRIAGE_WORKFLOW.create({ id: runId, params });
-		} catch (error) {
-			console.error("Could not start triage workflow:", error);
-			await session.setRunStatus(runId, "failed", "Could not start the lookup. Please try again.");
-		}
-		runs.push({ runId, vulnId });
-	}
-
-	return Response.json({ reply, runs });
+	const store = {
+		addMessage: (role: "user" | "assistant", content: string) => session.addMessage(role, content),
+		createRun: (runId: string, vulnId: string) => session.createRun(runId, vulnId),
+		setRunStatus: (runId: string, status: RunStatus, error?: string | null) =>
+			session.setRunStatus(runId, status, error ?? null),
+	};
+	return Response.json(await startLookups(store, env.TRIAGE_WORKFLOW, sessionId, vulnIds));
 }
 
 // GET /api/runs?sessionId=... lists recent runs.

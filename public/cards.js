@@ -96,6 +96,13 @@ function cardInstalled(finding) {
 	return finding.source === null ? "not installed" : "version not pinned";
 }
 
+// "Upgrade to" column (decision 20): the fix for the range this copy is in.
+// Only AFFECTED copies get one; the others show a dash.
+function cardUpgrade(finding) {
+	if (cardVerdict(finding.verdict) !== "AFFECTED") return "-";
+	return typeof finding.recommendedUpgrade === "string" ? finding.recommendedUpgrade : "no fixed version listed";
+}
+
 function cardFindingsTable(findings) {
 	// The wrapper scrolls sideways on narrow screens. tabindex lets keyboard
 	// users scroll it too, and role + label tell screen readers what it is.
@@ -106,7 +113,7 @@ function cardFindingsTable(findings) {
 
 	const table = cardEl("table", "findings");
 	const headRow = table.createTHead().insertRow();
-	for (const name of ["Package", "Installed", "Verdict", "Evidence", "Fixed in", "Source"]) {
+	for (const name of ["Package", "Installed", "Verdict", "Upgrade to", "Evidence", "All fixed versions", "Source"]) {
 		const th = cardEl("th", "", name);
 		th.scope = "col";
 		headRow.append(th);
@@ -120,6 +127,7 @@ function cardFindingsTable(findings) {
 		row.insertCell().textContent = cardStr(f.ecosystem) + " " + cardStr(f.package);
 		row.insertCell().textContent = cardInstalled(f);
 		row.insertCell().append(cardBadge(cardVerdict(f.verdict)));
+		row.insertCell().textContent = cardUpgrade(f);
 		row.insertCell().textContent = cardStr(f.evidence);
 		row.insertCell().textContent = fixed.length > 0 ? fixed.join(", ") : "no fix listed";
 		row.insertCell().textContent = typeof f.source === "string" ? f.source : "not in inventory";

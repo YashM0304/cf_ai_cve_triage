@@ -37,7 +37,9 @@ describe("buildExplanationMessages", () => {
 
 	it("includes the compact result but not the advisory summary field", () => {
 		expect(user.content).toContain('"overall":"AFFECTED"');
-		expect(user.content).toContain('"fixedVersions":["6.5.3","6.10.3"]');
+		// Decision 20: only the recommended upgrade, not the full fixed-version list.
+		expect(user.content).toContain('"upgradeTo":"6.5.3"');
+		expect(user.content).not.toContain("6.10.3");
 		expect(user.content).not.toContain(AFFECTED_RESULT.summary);
 	});
 

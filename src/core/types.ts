@@ -87,7 +87,11 @@ export interface Finding {
 	installedVersion: string | null;
 	source: string | null; // inventory entry, or null when the package is not installed
 	evidence: string; // deterministic, human-readable reason
-	fixedVersions: string[];
+	fixedVersions: string[]; // every fixed version the advisory lists for the package
+	// Decision 20: for an AFFECTED copy, the fixed version of the range this copy
+	// is inside. null for other verdicts, or when that range lists no fix
+	// (the UI then shows "no fixed version listed").
+	recommendedUpgrade: string | null;
 }
 
 export const VERSION_ONLY_NOTE =

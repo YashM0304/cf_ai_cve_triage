@@ -1,0 +1,7 @@
+# Security headers for every static file (Workers static assets reads this file).
+# The CSP matches the <meta> tag in index.html, plus frame-ancestors, which only
+# works as a real header: it stops other sites from framing the app (clickjacking).
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer

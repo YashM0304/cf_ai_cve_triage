@@ -10,7 +10,8 @@ export function finding(over: Partial<Finding> = {}): Finding {
 		installedVersion: "6.5.2",
 		source: "package-lock.json: node_modules/qs",
 		evidence: "6.5.2 is in range >=6.5.0 <6.5.3",
-		fixedVersions: ["6.5.3", "6.10.3"],
+		fixedVersions: ["6.2.4", "6.5.3", "6.10.3"],
+		recommendedUpgrade: "6.5.3",
 		...over,
 	};
 }

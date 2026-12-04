@@ -72,7 +72,7 @@ describe("buildChatContext", () => {
 			[run, { ...run, vulnId: "CVE-2024-1", result: null, status: "running" }],
 		);
 		expect(text).toContain("package-lock.json (package-lock, complete, 120 components)");
-		expect(text).toContain("CVE-2022-24999: AFFECTED; affected: qs 6.5.2 (fixed in 6.5.3, 6.10.3)");
+		expect(text).toContain("CVE-2022-24999: AFFECTED; affected: qs 6.5.2 (upgrade to 6.5.3)");
 		expect(text).toContain("CVE-2024-1: no verdict yet (status running)");
 		expect(text).not.toContain(AFFECTED_RESULT.summary);
 	});

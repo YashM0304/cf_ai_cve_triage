@@ -23,6 +23,7 @@ const input = document.getElementById("message-input");
 const sendBtn = document.getElementById("send-btn");
 const newSessionBtn = document.getElementById("new-session-btn");
 const uploadBtn = document.getElementById("upload-btn");
+const sampleBtn = document.getElementById("sample-btn");
 const fileInput = document.getElementById("file-input");
 const inventorySummaryEl = document.getElementById("inventory-summary");
 const inventoryHintEl = document.getElementById("inventory-hint");
@@ -94,6 +95,7 @@ function setBusy(value) {
 	sendBtn.disabled = value;
 	newSessionBtn.disabled = value;
 	uploadBtn.disabled = value;
+	sampleBtn.disabled = value;
 	thinkingEl.hidden = !value;
 	if (!value) input.focus();
 }
@@ -299,6 +301,20 @@ function describeUpload(file) {
 	return lines.join("\n");
 }
 
+// Sends one file's text to the server. Throws with a readable message on failure.
+async function uploadText(filename, content) {
+	// The file goes as the raw request body, not wrapped in JSON, so the server
+	// never has to decode a large JSON string. IDs go in the query string.
+	const url = "/api/inventory?sessionId=" + encodeURIComponent(sessionId) + "&filename=" + encodeURIComponent(filename);
+	const data = await callApi(url, {
+		method: "POST",
+		headers: { "Content-Type": "text/plain; charset=utf-8" },
+		body: content,
+	});
+	if (!data.file || typeof data.file.filename !== "string") throw new Error("Unexpected response from the server.");
+	addMessage("info", describeUpload(data.file));
+}
+
 async function uploadFile(file) {
 	if (busy) return;
 	if (file.size > MAX_UPLOAD_BYTES) {
@@ -307,20 +323,33 @@ async function uploadFile(file) {
 	}
 	setBusy(true);
 	try {
-		const content = await file.text(); // read as UTF-8 text in the browser
-		// The file goes as the raw request body, not wrapped in JSON, so the server
-		// never has to decode a large JSON string. IDs go in the query string.
-		const url =
-			"/api/inventory?sessionId=" + encodeURIComponent(sessionId) + "&filename=" + encodeURIComponent(file.name);
-		const data = await callApi(url, {
-			method: "POST",
-			headers: { "Content-Type": "text/plain; charset=utf-8" },
-			body: content,
-		});
-		if (!data.file || typeof data.file.filename !== "string") throw new Error("Unexpected response from the server.");
-		addMessage("info", describeUpload(data.file));
+		await uploadText(file.name, await file.text()); // read as UTF-8 text in the browser
 	} catch (err) {
 		addMessage("error", "Upload failed: " + err.message);
+	} finally {
+		setBusy(false);
+	}
+	await refreshInventorySummary();
+}
+
+// "Try a sample": uploads the two demo files served from /samples/, then
+// suggests a first question. Same upload path as a real file.
+const SAMPLE_FILES = ["package-lock.json", "requirements.txt"];
+const SAMPLE_QUESTION = "Am I affected by CVE-2022-24999?";
+
+async function loadSamples() {
+	if (busy) return;
+	setBusy(true);
+	try {
+		for (const name of SAMPLE_FILES) {
+			const res = await fetch("/samples/" + name);
+			if (!res.ok) throw new Error("could not load sample " + name);
+			await uploadText(name, await res.text());
+		}
+		addMessage("info", "Sample loaded. Try: " + SAMPLE_QUESTION + "\nOther IDs to try: CVE-2024-22195 (Jinja2), CVE-2021-23337 (lodash).");
+		input.value = SAMPLE_QUESTION; // ready to send with Enter
+	} catch (err) {
+		addMessage("error", "Sample failed: " + err.message);
 	} finally {
 		setBusy(false);
 	}
@@ -400,6 +429,8 @@ input.addEventListener("keydown", (event) => {
 newSessionBtn.addEventListener("click", startNewSession);
 
 // The visible button opens the hidden file picker.
+sampleBtn.addEventListener("click", loadSamples);
+
 uploadBtn.addEventListener("click", () => {
 	if (!busy) fileInput.click();
 });

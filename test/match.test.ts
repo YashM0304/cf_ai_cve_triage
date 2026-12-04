@@ -73,7 +73,7 @@ describe("evaluateRange", () => {
 		const r = range([{ introduced: "6.5.0" }, { fixed: "6.5.3" }]);
 		expect(evaluateRange("npm", "6.4.9", r).status).toBe("not_affected");
 		expect(evaluateRange("npm", "6.5.0", r).status).toBe("affected");
-		expect(evaluateRange("npm", "6.5.2", r)).toEqual({ status: "affected", label: ">=6.5.0 <6.5.3" });
+		expect(evaluateRange("npm", "6.5.2", r)).toEqual({ status: "affected", label: ">=6.5.0 <6.5.3", fixedIn: "6.5.3" });
 		expect(evaluateRange("npm", "6.5.3", r).status).toBe("not_affected");
 	});
 
@@ -93,7 +93,8 @@ describe("evaluateRange", () => {
 
 	it("ignores limit events (decision 11)", () => {
 		const r = range([{ introduced: "1.0.0" }, { limit: "1.1.0" }]);
-		expect(evaluateRange("npm", "5.0.0", r)).toEqual({ status: "affected", label: ">=1.0.0" });
+		// Open-ended range: affected, and no fix is listed.
+		expect(evaluateRange("npm", "5.0.0", r)).toEqual({ status: "affected", label: ">=1.0.0", fixedIn: null });
 	});
 
 	it("sorts events before walking them", () => {
@@ -448,5 +449,38 @@ describe("advisoryPackageKeys", () => {
 			{ ecosystem: "npm", name: "qs" },
 			{ ecosystem: "PyPI", name: "zope-interface" },
 		]);
+	});
+});
+
+describe("recommendedUpgrade (decision 20)", () => {
+	it("picks the fix of the backport branch the copy is in: qs 6.5.2 -> 6.5.3", () => {
+		const result = triage("X", resolvedOf(QS), { files: [LOCK], components: [npm("qs", "6.5.2")] }, NOW);
+		expect(result.findings[0].verdict).toBe("AFFECTED");
+		expect(result.findings[0].recommendedUpgrade).toBe("6.5.3");
+		// Not the lowest fix (6.2.4) and not the highest (6.9.7): the one for this branch.
+		expect(result.findings[0].fixedVersions).toEqual(["6.2.4", "6.5.3", "6.9.7"]);
+	});
+
+	it("uses the fix of an introduced \"0\" range", () => {
+		const result = triage("X", resolvedOf(QS), { files: [LOCK], components: [npm("qs", "6.1.0")] }, NOW);
+		expect(result.findings[0].recommendedUpgrade).toBe("6.2.4");
+	});
+
+	it("is null when the matching range has no fix (last_affected)", () => {
+		const advisory: OsvRecord = {
+			id: "GHSA-test-nofx-0001",
+			affected: [
+				{ package: { ecosystem: "npm", name: "demo" }, ranges: [{ type: "SEMVER", events: [{ introduced: "1.0.0" }, { last_affected: "1.4.0" }] }] },
+			],
+		};
+		const result = triage("X", resolvedOf(advisory), { files: [LOCK], components: [npm("demo", "1.2.0")] }, NOW);
+		expect(result.findings[0].verdict).toBe("AFFECTED");
+		expect(result.findings[0].recommendedUpgrade).toBeNull();
+	});
+
+	it("is null for copies that are not AFFECTED", () => {
+		const result = triage("X", resolvedOf(QS), { files: [LOCK], components: [npm("qs", "6.5.3")] }, NOW);
+		expect(result.findings[0].verdict).toBe("NOT_AFFECTED");
+		expect(result.findings[0].recommendedUpgrade).toBeNull();
 	});
 });

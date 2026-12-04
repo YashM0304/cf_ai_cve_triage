@@ -137,3 +137,8 @@ Planned stages:
 16. CPU design: uploads are sent as the raw request body (no JSON wrapping); the Worker validates sessionId, filename and size, and the Durable Object parses and stores (parsers stay pure in src/core). Triage loads only the components named in the advisory (getComponentsByNames) plus coverage info, never the full inventory.
 17. Partial alias failure: if any alias fetch fails, add a coverage gap naming it.
 18. Upload cap 150 KB (was 2 MB), chosen from production CPU measurements on 2026-12-03 after parsing moved into the Durable Object (raw body upload). DO CPU per upload: 150 KB about 6 ms (5 to 14), 200 KB about 12 ms (7 to 14), 1 MB 30 to 84 ms, 2 MB 58 to 104 ms; Worker CPU is now 1 to 3 ms for small files and 14 to 19 ms at 2 MB. Free plan CPU limit is 10 ms per request; the Workers Paid plan would remove this constraint. The README states this.
+19. Keep the 150 KB upload cap. Document it honestly in the README with the measured numbers. Reviewers get sample files (samples/, public/samples/) instead of needing their own.
+20. Deterministic "upgrade to": for each AFFECTED installed copy, recommendedUpgrade is the fixed version of the range that copy is inside. If that range has no fix, "no fixed version listed". The model receives only recommendedUpgrade, not the full fixed-version list.
+21. Guard version rule: only check version numbers in sentences that mention upgrade/update/fix/patch. Also reject an explanation that recommends an upgrade version that is not the recommendedUpgrade.
+22. If starting the Workflow throws, mark the run failed with "could not start lookup".
+Stage 5 is the final stage: keep it simple, no new architecture.

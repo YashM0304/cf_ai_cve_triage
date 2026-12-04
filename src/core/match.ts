@@ -26,7 +26,8 @@ export const NOT_CHECKED_GAP =
 // ---- One range ----
 
 export type RangeOutcome =
-	| { status: "affected"; label: string }
+	// fixedIn: the "fixed" version that ends the interval the installed version is in, or null.
+	| { status: "affected"; label: string; fixedIn: string | null }
 	| { status: "not_affected"; label: string }
 	| { status: "unknown"; label: string; reason: string };
 
@@ -97,7 +98,15 @@ export function evaluateRange(ecosystem: string, version: string, range: OsvRang
 		else if (e.fixed !== undefined && cmp >= 0) affected = false;
 		else if (e.last_affected !== undefined && cmp > 0) affected = false;
 	}
-	return { status: affected ? "affected" : "not_affected", label };
+	if (!affected) return { status: "not_affected", label };
+
+	// Decision 20: the fix for this copy is the first upper bound above the
+	// installed version. If that bound is "fixed", it is the upgrade target.
+	// If it is last_affected, or there is no upper bound, no fix is listed.
+	const upper = sorted.find(
+		(e) => (e.fixed !== undefined || e.last_affected !== undefined) && compare(version, eventVersion(e)!)! < 0,
+	);
+	return { status: "affected", label, fixedIn: upper?.fixed ?? null };
 }
 
 // ---- Grouping the advisory by package ----
@@ -170,13 +179,23 @@ function listShort(items: string[], max = 5): string {
 
 // ---- One installed copy ----
 
-function evaluateInstalled(pkg: AdvisoryPackage, comp: Component): { verdict: Verdict; evidence: string } {
+interface CopyResult {
+	verdict: Verdict;
+	evidence: string;
+	recommendedUpgrade: string | null;
+}
+
+function evaluateInstalled(pkg: AdvisoryPackage, comp: Component): CopyResult {
 	const version = comp.version;
 	if (version === null) {
-		return { verdict: "UNKNOWN", evidence: `version not pinned in ${comp.source}` };
+		return { verdict: "UNKNOWN", evidence: `version not pinned in ${comp.source}`, recommendedUpgrade: null };
 	}
 
 	const hits: string[] = []; // why it is affected
+	// Decision 20: the "fixed" version of each range this copy is inside.
+	// null means a matching range (or a listed-versions match) names no fix.
+	const fixesForCopy: (string | null)[] = [];
+	let listedOnly = false; // matched through a "versions" list
 	const unknowns = new Set<string>(); // why we could not decide
 	const checked: string[] = []; // labels of everything evaluated, for NOT_AFFECTED evidence
 
@@ -196,7 +215,12 @@ function evaluateInstalled(pkg: AdvisoryPackage, comp: Component): { verdict: Ve
 			// Decision 9: an exact match in the "versions" list means affected.
 			const listed = versions.some((v) => v === version || compareVersions(pkg.ecosystem, v, version) === 0);
 			const hasEvaluableRange = (affected.ranges ?? []).some((r) => r.type === "SEMVER" || r.type === "ECOSYSTEM");
-			if (listed) hits.push(`${version} is listed as an affected version in ${recordId}`);
+			if (listed) {
+				hits.push(`${version} is listed as an affected version in ${recordId}`);
+				// A versions list says what is affected, not what fixes it. It only adds
+				// to the fix decision when no range matched (see recommendUpgrade).
+				listedOnly = true;
+			}
 			else if (!isValidVersion(pkg.ecosystem, version)) unknowns.add(`could not parse installed version ${version}`);
 			// Decision 13: a list with no range behind it may be out of date, so not
 			// being on the list is not proof of safety.
@@ -210,27 +234,57 @@ function evaluateInstalled(pkg: AdvisoryPackage, comp: Component): { verdict: Ve
 			if (range.type === "GIT" && !gitOnly) continue;
 			const out = evaluateRange(pkg.ecosystem, version, range);
 			checked.push(`${out.label} (${recordId})`);
-			if (out.status === "affected") hits.push(`${version} is inside affected range ${out.label} (${recordId})`);
+			if (out.status === "affected") {
+				hits.push(`${version} is inside affected range ${out.label} (${recordId})`);
+				fixesForCopy.push(out.fixedIn);
+			}
 			else if (out.status === "unknown") unknowns.add(out.reason);
 		}
 	}
 
 	// Any proven hit wins. Otherwise any doubt is UNKNOWN, never NOT_AFFECTED.
-	if (hits.length > 0) return { verdict: "AFFECTED", evidence: listShort(hits) };
-	if (unknowns.size > 0) return { verdict: "UNKNOWN", evidence: [...unknowns].join("; ") };
-	if (checked.length === 0) return { verdict: "UNKNOWN", evidence: "advisory lists no ranges or versions" };
+	if (hits.length > 0) {
+		// Only a versions-list match and no matching range: no fix is known.
+		const fixes = fixesForCopy.length > 0 ? fixesForCopy : listedOnly ? [null] : [];
+		return { verdict: "AFFECTED", evidence: listShort(hits), recommendedUpgrade: recommendUpgrade(pkg.ecosystem, fixes) };
+	}
+	if (unknowns.size > 0) return { verdict: "UNKNOWN", evidence: [...unknowns].join("; "), recommendedUpgrade: null };
+	if (checked.length === 0) {
+		return { verdict: "UNKNOWN", evidence: "advisory lists no ranges or versions", recommendedUpgrade: null };
+	}
 	return {
 		verdict: "NOT_AFFECTED",
 		evidence: `${version} is outside all ${checked.length} affected ranges: ${listShort(checked)}`,
+		recommendedUpgrade: null,
 	};
 }
+
+// Decision 20: pick the upgrade target from the fixes of the matching ranges.
+// - Usually one range matches (qs 6.5.2 is in >=6.5.0 <6.5.3, so 6.5.3).
+// - Several records can describe the same range (GHSA and PYSEC): take the
+//   highest fix, so the upgrade leaves every matching range.
+// - If a matching range has no fix (last_affected or open-ended), we cannot
+//   name a safe version: null, shown as "no fixed version listed".
+function recommendUpgrade(ecosystem: string, fixes: (string | null)[]): string | null {
+	if (fixes.length === 0 || fixes.some((f) => f === null)) return null;
+	let best = fixes[0] as string;
+	for (const f of fixes as string[]) {
+		const cmp = compareVersions(ecosystem, f, best);
+		if (cmp === null) return null; // cannot order them: do not guess
+		if (cmp > 0) best = f;
+	}
+	return best;
+}
+
+// Shown on the card and sent to the model when an AFFECTED copy has no recommendedUpgrade.
+export const NO_FIX_LISTED = "no fixed version listed";
 
 // ---- A package that is not installed ----
 
 // Which uploaded file formats list which ecosystem.
 const FORMAT_ECOSYSTEM = { "package-lock": "npm", requirements: "PyPI" } as const;
 
-function evaluateMissing(pkg: AdvisoryPackage, inventory: Inventory): { verdict: Verdict; evidence: string } {
+function evaluateMissing(pkg: AdvisoryPackage, inventory: Inventory): Omit<CopyResult, "recommendedUpgrade"> {
 	const files = inventory.files.filter((f) => FORMAT_ECOSYSTEM[f.format] === pkg.ecosystem);
 	const complete = files.filter((f) => f.complete);
 	// Decision 7: NOT_PRESENT only from a complete lockfile.
@@ -317,7 +371,8 @@ export function triage(
 		for (const pkg of packages) {
 			const fixes = fixedVersions(pkg);
 			if (pkg.entries.some((e) => e.affected.ranges?.some((r) => r.type === "GIT"))) gitSkipped = true;
-			const base = { ecosystem: pkg.ecosystem, package: pkg.name, fixedVersions: fixes };
+			// recommendedUpgrade stays null unless an installed copy is AFFECTED (decision 20).
+			const base = { ecosystem: pkg.ecosystem, package: pkg.name, fixedVersions: fixes, recommendedUpgrade: null };
 
 			const ecosystem = toSupportedEcosystem(pkg.ecosystem);
 			if (ecosystem === null) {

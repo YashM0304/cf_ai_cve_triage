@@ -51,7 +51,8 @@ export function runContextLine(run: RunView): string {
 		.filter((f) => f.verdict === "AFFECTED")
 		.slice(0, 5)
 		.map((f) => {
-			const fixed = f.fixedVersions.length > 0 ? `fixed in ${f.fixedVersions.join(", ")}` : "no fixed version listed";
+			// Decision 20: the one upgrade that fits this copy, not every fixed version.
+			const fixed = f.recommendedUpgrade !== null ? `upgrade to ${f.recommendedUpgrade}` : "no fixed version listed";
 			return `${clip(f.package, 80)} ${f.installedVersion ?? "unpinned"} (${fixed})`;
 		});
 	return `${run.vulnId}: ${run.result.overall}${affected.length > 0 ? `; affected: ${affected.join("; ")}` : ""}`;

@@ -84,12 +84,35 @@ describe("checkExplanation", () => {
 	it("rejects a made-up fixed version", () => {
 		const check = checkExplanation(AFFECTED_RESULT, "Your qs 6.5.2 is AFFECTED. Upgrade to 9.9.9.");
 		expect(check.ok).toBe(false);
-		expect(check.reasons).toEqual(["mentions version 9.9.9, which is not in the triage result"]);
+		expect(check.reasons).toEqual([
+			"mentions version 9.9.9 in an upgrade or fix sentence, but it is not in the triage result",
+			"recommends upgrading to 9.9.9, which is not the recommended upgrade",
+		]);
 	});
 
-	it("accepts versions from fixedVersions, installedVersion and evidence", () => {
-		const text = "Range >=6.5.0 <6.5.3 contains your 6.5.2; upgrade to v6.10.3.";
+	it("accepts the recommended upgrade and the installed version", () => {
+		const text = "The range >=6.5.0 <6.5.3 contains your 6.5.2. Upgrade qs to v6.5.3.";
 		expect(checkExplanation(AFFECTED_RESULT, text).ok).toBe(true);
+	});
+
+	// Decision 21: numbers outside upgrade or fix sentences are not checked.
+	it.each([
+		"Your qs 6.5.2 is AFFECTED. The CVSS 7.5 score rates it high. Upgrade to 6.5.3.",
+		"Your qs 6.5.2 is AFFECTED on Node 14.0 too. Upgrade to 6.5.3.",
+		"The bug was released in version 2.0 of the API. Upgrade to 6.5.3.",
+	])("accepts unrelated numbers in non-upgrade sentences: %s", (text) => {
+		expect(checkExplanation(AFFECTED_RESULT, text)).toEqual({ ok: true, reasons: [] });
+	});
+
+	it("rejects an upgrade to a real fix on another branch (qs 6.5.2 -> 6.2.4)", () => {
+		const check = checkExplanation(AFFECTED_RESULT, "Your qs 6.5.2 is AFFECTED. Upgrade qs to 6.2.4.");
+		expect(check.ok).toBe(false);
+		expect(check.reasons).toEqual(["recommends upgrading to 6.2.4, which is not the recommended upgrade"]);
+	});
+
+	it("still rejects a version in a fix sentence that is not in the result", () => {
+		const check = checkExplanation(AFFECTED_RESULT, "This was patched in 7.0.0.");
+		expect(check.ok).toBe(false);
 	});
 
 	it("does not treat CVE IDs or CVSS vectors as versions", () => {

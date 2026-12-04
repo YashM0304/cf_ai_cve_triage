@@ -1,0 +1,69 @@
+{
+  "about": "Expected values come from the human-facing advisory pages (read 2026-12-03), not from running this app. The quoted text is copied from those pages.",
+  "cases": [
+    {
+      "name": "qs 6.5.2 is affected (backport branch 6.5.x)",
+      "vulnId": "CVE-2022-24999",
+      "inventory": {
+        "filename": "package-lock.json",
+        "content": "{\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"demo\"},\"node_modules/qs\":{\"version\":\"6.5.2\"}}}"
+      },
+      "expect": { "overall": "AFFECTED", "package": "qs", "verdict": "AFFECTED", "upgrade": "6.5.3" },
+      "source": {
+        "url": "https://github.com/advisories/GHSA-hrpp-h998-j3pp",
+        "affected": ">= 6.5.0, < 6.5.3",
+        "patched": "6.5.3"
+      }
+    },
+    {
+      "name": "qs 6.5.3 is the patched backport",
+      "vulnId": "CVE-2022-24999",
+      "inventory": {
+        "filename": "package-lock.json",
+        "content": "{\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"demo\"},\"node_modules/qs\":{\"version\":\"6.5.3\"}}}"
+      },
+      "expect": { "overall": "NOT_AFFECTED", "package": "qs", "verdict": "NOT_AFFECTED", "upgrade": null },
+      "source": {
+        "url": "https://github.com/advisories/GHSA-hrpp-h998-j3pp",
+        "affected": ">= 6.5.0, < 6.5.3 (and 8 other branches, none containing 6.5.3)",
+        "patched": "6.5.3"
+      }
+    },
+    {
+      "name": "Jinja2 3.1.2 is affected (CVE record has only GIT ranges)",
+      "vulnId": "CVE-2024-22195",
+      "inventory": { "filename": "requirements.txt", "content": "Jinja2==3.1.2\n" },
+      "expect": { "overall": "AFFECTED", "package": "jinja2", "verdict": "AFFECTED", "upgrade": "3.1.3" },
+      "source": {
+        "url": "https://github.com/advisories/GHSA-h5c8-rqwp-cp95",
+        "affected": "< 3.1.3",
+        "patched": "3.1.3"
+      }
+    },
+    {
+      "name": "qs absent from a complete lockfile",
+      "vulnId": "CVE-2022-24999",
+      "inventory": {
+        "filename": "package-lock.json",
+        "content": "{\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"demo\"},\"node_modules/ms\":{\"version\":\"2.1.3\"}}}"
+      },
+      "expect": { "overall": "NOT_PRESENT", "package": "qs", "verdict": "NOT_PRESENT", "upgrade": null },
+      "source": {
+        "url": "https://github.com/advisories/GHSA-hrpp-h998-j3pp",
+        "affected": "package qs (npm); the lockfile lists every installed package and has no qs",
+        "patched": "n/a"
+      }
+    },
+    {
+      "name": "Jinja2 unpinned in requirements.txt",
+      "vulnId": "CVE-2024-22195",
+      "inventory": { "filename": "requirements.txt", "content": "Jinja2>=3.0\n" },
+      "expect": { "overall": "UNKNOWN", "package": "jinja2", "verdict": "UNKNOWN", "upgrade": null },
+      "source": {
+        "url": "https://github.com/advisories/GHSA-h5c8-rqwp-cp95",
+        "affected": "< 3.1.3; \">=3.0\" allows both affected (3.1.2) and patched (3.1.3) versions, so the installed version cannot be known",
+        "patched": "3.1.3"
+      }
+    }
+  ]
+}

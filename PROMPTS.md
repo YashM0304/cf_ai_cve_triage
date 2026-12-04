@@ -365,3 +365,121 @@ Additions:
 
 Then continue with Part 2 and Part 3 of the Stage 4 prompt as written. Commit Step 0 together with the rest at the end of the stage.
 ````
+
+## Stage 5 (first version, replaced)
+
+This prompt was sent, then interrupted and replaced by the final Stage 5 prompt below before any of its work was kept. Its partial edits were reverted.
+
+````text
+Read CLAUDE.md first. Stage 4 is complete and approved.
+
+## Step 0: record decisions in CLAUDE.md
+19. Upload redesign: the browser parses the lockfile with the same parser code (bundled), and sends compact rows. The server strictly validates every row and never trusts client-claimed metadata it can derive itself. Threat model note: the inventory is the user's own claim about their own system; a user who lies only misleads themselves. Server validation exists so malformed or hostile rows cannot break storage, the UI, or the matcher. Supersedes the 150 KB cap in decision 18 (keep 18's measurements as history).
+20. Deterministic "upgrade to": for each installed copy, the recommended upgrade is the fixed version of the range that copy is inside (for AFFECTED copies only). If the matching range has no fix (last_affected or open-ended), show "no fixed version listed". Sent to the model instead of the full fixed-version list.
+21. Guard version rule: only check version-like tokens in sentences that also contain upgrade/update/fixed/fix/patched/patch. Allowed values: the recommended upgrade versions, installed versions, and all fixedVersions. Accept that paraphrased contradictions are still out of scope (documented).
+22. If env.TRIAGE_WORKFLOW.create() throws, mark that run failed immediately with error "could not start lookup".
+23. explanationIssues stays in the API (debug aid), not shown in the UI.
+
+## Step 1 (main agent first): shared type changes
+- Finding gets recommendedUpgrade: string | null and recommendedUpgradeNote: string | null.
+- Define the compact upload payload type: { filename, format: "package-lock" | "requirements", components: [{ name, version: string | null, source }], warnings: string[] }. The server derives ecosystem and complete from format; the client does not send them.
+Then spawn three subagents in parallel.
+
+## Subagent A: browser-side parsing and upload redesign
+- Add esbuild as a devDependency. Add "build:client" that bundles src/core/parsers.ts (and only what it needs, no Node or Cloudflare imports) into public/parsers.bundle.js as a browser ESM or IIFE. Commit the generated file so the app runs without a build. Make "deploy" run build:client first. Add a test or check script that fails if the committed bundle is out of date.
+- Frontend: read the file, check it is under 5 MB in the browser, parse it with the bundle, and POST the compact payload as JSON to /api/inventory (replacing the raw-body route). Show parse errors and warnings clearly. Keep the CSP working (script-src 'self').
+- Server validation (pure function in src/core/validate.ts, unit tested), reject the whole upload with 400 and a clear reason on any violation:
+  - payload JSON at most 1 MB; at most 20,000 components; filename matches the existing filename rules; format is one of the two values and consistent with the filename.
+  - each name: normalized form only (npm: lowercase, optional @scope/, allowed npm name characters; PyPI: PEP 503 normalized), at most 214 chars.
+  - each version: null or at most 64 chars of [0-9A-Za-z.+!_-].
+  - each source: at most 300 chars, printable characters only.
+  - warnings: at most 50, each at most 300 chars.
+  - the server re-normalizes names and dedupes; it sets ecosystem and complete from format.
+- Storage: measure two options in production and pick the cheaper one per invocation, then explain the choice:
+  (a) rows inserted in one transactionSync, (b) one compact JSON blob per file plus whatever is needed for getComponentsByNames to stay cheap (e.g. load and filter the blob). Target: a realistic large lockfile (about 2,000 packages, about 2 MB raw) stays under about 10 ms CPU in both the Worker and the DO.
+- Remove the 150 KB cap once the measurements confirm the new design. If the target cannot be met, stop and tell me with numbers before choosing a new cap.
+
+## Subagent B: upgrade-to, explanation, guard, start failure
+- match.ts: compute recommendedUpgrade per AFFECTED finding per decision 20. Unit tests: backport branches (qs 6.5.2 -> 6.5.3, not 6.2.4 or 6.10.3), introduced "0" range, last_affected with no fix, multiple entries for one package, versions-only entries.
+- explain.ts: send each finding's recommendedUpgrade instead of the full fixedVersions list. Keep the prompt short.
+- guard.ts: implement decision 21, plus a new check: if the explanation recommends upgrading to a version that is not a recommendedUpgrade for that package, reject. Add tests for false-positive cases that must now PASS: "CVSS 7.5", "Node 14.0", "released in version 2 of the API" in a non-upgrade sentence. And cases that must still FAIL: the Stage 4 contradiction and URL cases, and "upgrade to 6.2.4" for qs 6.5.2.
+- Decision 22 in the chat route, with a test using a fake workflow binding that throws.
+- Card (public/cards.js): show "Upgrade to" per finding in the findings table.
+
+## Subagent C: evaluation harness
+- scripts/eval.ts, run with "npm run eval". Uses the real OSV API, resolveAdvisory, and triage directly in Node (no Worker, no LLM by default).
+- About 10 historical cases covering both ecosystems and the tricky shapes. Include at least: CVE-2022-24999 (qs, backport branches), CVE-2024-22195 (Jinja2, CVE record with only GIT ranges), a lodash case, a requests or urllib3 case, a case with a prerelease or post-release Python version, a case where the package is absent from a complete lockfile (NOT_PRESENT), a requirements.txt absence (UNKNOWN), an unpinned version (UNKNOWN), and a withdrawn advisory if you can find one in OSV.
+- IMPORTANT: the expected verdict and expected upgrade for each case must come from reading the human-facing advisory (GHSA page "Affected versions" / "Patched versions" text, or the PyPA/PYSEC entry), not from running our code. Record the source URL and the quoted affected/patched text in a cases file (eval/cases.json) BEFORE running the harness. Otherwise the eval only tests the code against itself.
+- Output: a table of case, expected, actual, pass/fail, and the evidence line; exit non-zero on any failure. Also write eval/results.md.
+- Optional flag --explain: also generate explanations with the real model for each case and report guard ok/rejected counts. Only run this flag once, at the end, by the main agent, and keep it to 10 AI calls or fewer.
+
+## Main agent: integration
+1. Merge, review, run all tests, typecheck, dry-run.
+2. Run npm run eval (no AI). If any case fails, investigate whether the code or the expectation is wrong, using the advisory text as the referee. Report each disagreement and how it was resolved. Do not edit an expectation just to make it pass without explaining why the original reading was wrong.
+3. Deploy (I approve). In production with wrangler tail: upload a realistic lockfile of about 2,000 packages (generate one, or use a real open-source project's package-lock.json if available locally) and report Worker and DO CPU for the upload and for one triage. Then run one full chat triage through the real UI and check that the card shows "Upgrade to".
+4. Run npm run eval -- --explain once (10 or fewer AI calls) and report guard results.
+5. Update README: the upload design and its threat model, the eval harness (how to run, what it checks, latest results summary), and the updated limitations. No em dashes.
+6. Append this full prompt to PROMPTS.md under "## Stage 5".
+7. Commit "Stage 5: browser-side parsing, upgrade guidance, eval harness" and git push.
+
+## Teaching section for the report
+- Why parsing in the browser is acceptable here (trust boundary and threat model), and what the server validation protects
+- How recommendedUpgrade is chosen, walked through for qs 6.5.2
+- Why the eval expectations must come from the advisory text and not from our own code
+- How the guard's narrowed version rule works, with one false-positive example it now accepts
+
+## Report format (end with exactly this)
+### Stage 5 Report
+- Decisions recorded
+- Files created/changed per subagent (one-line purpose each)
+- Storage option measurements (a) vs (b) and the choice
+- Production CPU numbers for the large upload and a triage (Worker and DO separately), and the new effective size limit
+- Test summary
+- Eval results table, disagreements and how they were resolved
+- --explain run: guard ok/rejected counts and any rejected reasons
+- Typecheck and dry-run results
+- Teaching section
+- Problems, open questions
+- Git commit hash and push result
+````
+
+## Stage 5 (final)
+
+````text
+Read CLAUDE.md first. Stage 4 is complete and approved. This is the FINAL stage. Keep it simple: this is a job application demo, not a production system. No new architecture, no redesigns. Do not use subagents unless something is clearly parallel.
+
+## Decisions to record in CLAUDE.md
+19. Keep the 150 KB upload cap. Document it honestly in the README with the measured numbers. Reviewers get sample files instead of needing their own.
+20. Deterministic "upgrade to": for each AFFECTED installed copy, the recommended upgrade is the fixed version of the range that copy is inside. If that range has no fix, "no fixed version listed".
+21. Guard version rule: only check version numbers in sentences that mention upgrade/update/fix/patch.
+22. If starting the Workflow throws, mark the run failed with "could not start lookup".
+
+## Tasks
+1. Upgrade-to (decision 20): add recommendedUpgrade to Finding, compute it in match.ts, show it as an "Upgrade to" column on the card, and send only that (not the full fixed-version list) to the model. Tests: qs 6.5.2 -> 6.5.3 (not 6.2.4 or 6.10.3), and a range with no fix.
+2. Guard (decision 21): narrow the version rule, and reject an explanation that recommends an upgrade version that is not the recommendedUpgrade. Tests: "CVSS 7.5" and "Node 14.0" in non-upgrade sentences now pass; "upgrade to 6.2.4" for qs 6.5.2 fails; earlier contradiction and URL tests still fail.
+3. Decision 22, with one test using a fake workflow binding that throws.
+4. Sample inventories: add samples/package-lock.json (small, includes qs 6.5.2 and lodash at a vulnerable version, plus a few safe packages) and samples/requirements.txt (includes Jinja2==3.1.2 and one unpinned line). Copy them into public/samples/ so the UI can fetch them. Add a "Try a sample" button next to Upload that loads both samples and posts a chat hint like: "Sample loaded. Try: Am I affected by CVE-2022-24999?" Keep it obvious for a first-time visitor.
+5. Small eval: scripts/eval.ts ("npm run eval"), runs resolveAdvisory + triage in Node against the real OSV API, no LLM. 5 cases: CVE-2022-24999 with qs 6.5.2 (AFFECTED, upgrade 6.5.3) and qs 6.5.3 (NOT_AFFECTED), CVE-2024-22195 with Jinja2 3.1.2 (AFFECTED), qs absent from a lockfile (NOT_PRESENT), Jinja2 unpinned (UNKNOWN). Put expected values in eval/cases.json with the advisory URL each expectation comes from. Print a pass/fail table, exit non-zero on failure.
+6. Security headers: add public/_headers (or the current recommended way for Workers static assets) with Content-Security-Policy, X-Content-Type-Options nosniff, Referrer-Policy, and frame-ancestors 'none'. Confirm they appear in production responses.
+7. README final pass. Audience: a Cloudflare reviewer with 5 minutes. Structure:
+   - One-paragraph summary and the live URL at the top
+   - "Try it in 30 seconds" (click Try a sample, ask about CVE-2022-24999)
+   - How it maps to the assignment's four components (LLM, Workflow, chat UI, Durable Object memory)
+   - Architecture (short Mermaid diagram) and how one triage flows
+   - Security design (verdict never from LLM, untrusted advisory text, guard with the injection test result, ID allowlist, output as text only)
+   - Running locally, tests, eval
+   - Limitations (150 KB cap with numbers, npm and PyPI only, version-based not reachability, guard is best effort)
+   Keep it tight. No em dashes. No marketing language.
+8. PROMPTS.md: append this prompt under "## Stage 5 (final)". Check that every stage prompt and the follow-up replies I gave are present and in order.
+9. Run all tests, typecheck, npm run eval, deploy (I approve), then in production: click-test Try a sample and one CVE question (2 AI calls or fewer), and check the headers.
+10. Commit "Stage 5: upgrade guidance, samples, eval, final docs" and git push.
+
+## Report format (end with exactly this)
+### Final Report
+- Files changed (one line each)
+- Test count and eval table
+- Production check results (sample flow, card shows Upgrade to, headers)
+- README section list
+- Anything I should fix by hand before making the repo public (secrets, personal paths, leftover temp files, CLAUDE.md content I may not want public)
+- Git commit hash and push result
+````
