@@ -1,0 +1,21 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	// The Worker's name in your Cloudflare account.
+	"name": "cf-ai-cve-triage",
+	// The file where the Worker starts.
+	"main": "src/index.ts",
+	// Locks runtime behavior to this date so later changes do not surprise us.
+	"compatibility_date": "2026-12-03",
+	// Saves logs in the Cloudflare dashboard after deploy.
+	"observability": {
+		"enabled": true
+	},
+	// Makes Workers AI available in code as env.AI.
+	"ai": {
+		"binding": "AI"
+	},
+	// Plain, non-secret settings. Available in code as env.LLM_MODEL.
+	"vars": {
+		"LLM_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+	}
+}
