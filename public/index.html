@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<!--
+			Content Security Policy: only load scripts, styles and API calls from this
+			same origin. No inline scripts or styles are allowed, so injected markup
+			cannot run code. object-src, base-uri and form-action close other gaps.
+		-->
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+		/>
+		<title>CVE Triage Assistant</title>
+		<link rel="stylesheet" href="/style.css" />
+		<!-- defer: run after the HTML is parsed, in order, without blocking rendering. -->
+		<script src="/app.js" defer></script>
+	</head>
+	<body>
+		<div class="app">
+			<header class="header">
+				<div class="title-block">
+					<h1>CVE Triage Assistant</h1>
+					<p class="tagline">Check whether a vulnerability affects your dependencies, with evidence.</p>
+				</div>
+				<div class="header-actions">
+					<!-- Placeholder for Stage 3. Disabled so it cannot be used yet. -->
+					<button type="button" id="upload-btn" class="btn btn-secondary" disabled aria-disabled="true">
+						Upload inventory (coming soon)
+					</button>
+					<button type="button" id="new-session-btn" class="btn btn-secondary">New session</button>
+				</div>
+			</header>
+
+			<main class="chat">
+				<!-- aria-live="polite" makes screen readers announce new messages. -->
+				<div id="messages" class="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
+
+				<!-- Shown only while a request is in flight. -->
+				<p id="thinking" class="thinking" hidden>Thinking...</p>
+
+				<form id="chat-form" class="composer">
+					<label for="message-input" class="visually-hidden">Your message</label>
+					<textarea
+						id="message-input"
+						name="message"
+						rows="2"
+						maxlength="2000"
+						placeholder="Ask about a CVE or GHSA ID. Enter sends, Shift+Enter adds a new line."
+					></textarea>
+					<button type="submit" id="send-btn" class="btn btn-primary">Send</button>
+				</form>
+			</main>
+		</div>
+	</body>
+</html>

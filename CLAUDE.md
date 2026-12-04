@@ -89,7 +89,7 @@ A chat app where a user:
 
 ## Environment (checked 2026-12-03)
 
-Windows 11, Node 22.17.0, npm 10.9.2, git 2.50.0. Wrangler 4.171.0 works through npx and needs Node 22.12.0 or newer. Not logged in to Cloudflare. gh CLI not installed. Recheck before relying on this.
+Windows 11, Node 22.17.0, npm 10.9.2, git 2.50.0. Wrangler 4.171.0 works through npx and needs Node 22.12.0 or newer. Logged in to Cloudflare (as of Stage 2). GitHub remote origin is set. gh CLI not installed. Recheck before relying on this.
 
 ## Working agreement
 
@@ -119,8 +119,7 @@ Planned stages:
 5. Keep LLM prompts short, call the LLM once per triage, and use a fake AI binding in tests.
 6. If OSV fails or returns no usable package data, the verdict is UNKNOWN with an explicit reason ("lookup failed" vs "no package data").
 7. NOT_PRESENT is only allowed from complete lockfiles (package-lock.json). A package missing from requirements.txt is UNKNOWN with reason "file may not list indirect dependencies".
-
-Earlier suggestions with no ruling yet:
-
-- Treat withdrawn advisories separately.
-- Follow OSV rules for `versions`, `last_affected`, and `limit` as well as `introduced` and `fixed`.
+8. Withdrawn advisories: still compute verdicts, but mark the result clearly "Advisory withdrawn on <date>" in both the data and the UI.
+9. OSV `versions` list: an exact match of the installed version counts as AFFECTED.
+10. `last_affected`: inclusive upper bound (that version is still affected).
+11. `limit`: ignore for SEMVER/ECOSYSTEM ranges (it only applies to GIT ranges).

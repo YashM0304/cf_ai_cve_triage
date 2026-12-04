@@ -10,9 +10,28 @@
 	"observability": {
 		"enabled": true
 	},
+	// Serves the chat UI from ./public. A request that matches a file there
+	// (for example / -> index.html) is answered without running the Worker.
+	// Anything else, including /api/*, goes to the Worker fetch handler.
+	"assets": {
+		"directory": "./public",
+		"not_found_handling": "none"
+	},
 	// Makes Workers AI available in code as env.AI.
+	// remote: true makes `wrangler dev` call the real Workers AI (there is no local model).
 	"ai": {
-		"binding": "AI"
+		"binding": "AI",
+		"remote": true
+	},
+	// Makes the TriageSession Durable Object available in code as env.SESSIONS.
+	"durable_objects": {
+		"bindings": [{ "name": "SESSIONS", "class_name": "TriageSession" }]
+	},
+	// Declares TriageSession as a Durable Object class with SQLite storage.
+	// This replaces the older "migrations" list. The two cannot be mixed, and
+	// once deployed with "exports" the Worker cannot go back to "migrations".
+	"exports": {
+		"TriageSession": { "type": "durable-object", "storage": "sqlite" }
 	},
 	// Plain, non-secret settings. Available in code as env.LLM_MODEL.
 	"vars": {
